@@ -1,0 +1,69 @@
+# Contributing
+
+Thank you for considering a contribution to the Horizon SPIRE UpstreamAuthority Plugin.
+
+## Reporting issues
+
+Please report bugs and feature requests through [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server version, Horizon version, plugin version, the relevant section of your `server.conf` (with secrets redacted), and the SPIRE Server log around the failure.
+
+For suspected security issues, do **not** open a public issue; see [SECURITY.md](SECURITY.md).
+
+## Development setup
+
+Requirements:
+
+- Go 1.23 or newer
+- `make`
+- Docker (for the optional end-to-end test suite)
+
+Get the source:
+
+```bash
+git clone https://github.com/evertrust/horizon-spire-upstreamauthority-plugin.git
+cd horizon-spire-upstreamauthority-plugin
+make tidy
+make test
+```
+
+Useful targets:
+
+| Target          | Description                                      |
+| --------------- | ------------------------------------------------ |
+| `make build`    | Build the plugin binary into `bin/`              |
+| `make test`     | Run unit tests with the race detector            |
+| `make lint`     | Run `golangci-lint`                              |
+| `make vet`      | Run `go vet`                                     |
+| `make coverage` | Generate `coverage.html` and print summary       |
+| `make e2e`      | Run end-to-end tests (requires Docker)           |
+| `make ci`       | Run the full CI pipeline locally                 |
+
+## Pull request workflow
+
+1. Fork the repository and create a topic branch from `main`.
+2. Add tests for any behaviour change. The plugin targets at least 80% line coverage on `pkg/horizon/...` with the race detector enabled.
+3. Run `make ci` locally and ensure it is green.
+4. Open a pull request describing the change, the motivation, and any operator-visible impact.
+5. PRs are reviewed by Evertrust engineering. Expect at least one review round before merge.
+
+## Coding conventions
+
+- Standard Go formatting (`gofumpt`, `goimports`).
+- All public symbols documented with one-line Go doc comments.
+- Errors include actionable context.
+- Logs through `hclog` only. Never log secrets or full upstream error bodies.
+- Configuration changes update `docs/usage.md` in the same PR.
+
+## Commit messages
+
+Follow Conventional Commits where reasonable:
+
+```
+feat: add jwt-pop revocation client
+fix: reject inline PEM in cert_auth block
+docs: clarify dn_strategy fallback ordering
+test: cover trust-domain whitelist edge cases
+```
+
+## License
+
+By submitting a contribution you agree that it is released under the Apache License, Version 2.0 of the project.

@@ -1,0 +1,22 @@
+# Local-only directories
+docs/
+.claude/
+
+# Build artifacts
+/bin/
+/dist/
+*.test
+*.out
+*.prof
+coverage.txt
+coverage.html
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Go
+vendor/

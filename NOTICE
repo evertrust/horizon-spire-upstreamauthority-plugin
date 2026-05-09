@@ -1,0 +1,30 @@
+Horizon SPIRE UpstreamAuthority Plugin
+Copyright 2026 Evertrust SAS
+
+This product includes software developed by Evertrust SAS (https://www.evertrust.fr/).
+
+This product depends on the following third-party libraries:
+
+- github.com/spiffe/spire-plugin-sdk
+  Apache License 2.0
+  https://github.com/spiffe/spire-plugin-sdk
+
+- github.com/spiffe/spire
+  Apache License 2.0
+  https://github.com/spiffe/spire
+
+- github.com/evertrust/horizon-go
+  Apache License 2.0
+  https://github.com/evertrust/horizon-go
+
+- github.com/hashicorp/go-hclog
+  MIT License
+  https://github.com/hashicorp/go-hclog
+
+- github.com/hashicorp/hcl
+  Mozilla Public License 2.0
+  https://github.com/hashicorp/hcl
+
+- google.golang.org/grpc
+  Apache License 2.0
+  https://github.com/grpc/grpc-go
