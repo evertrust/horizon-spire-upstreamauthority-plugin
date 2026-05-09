@@ -234,4 +234,3 @@ func mintAndDrain(t *testing.T, p *Plugin, csr []byte) {
 	cancel()
 	require.NoError(t, <-done)
 }
-
