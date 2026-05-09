@@ -117,7 +117,7 @@ func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Confi
 	}
 
 	if cfg.AllowInsecureEndpoint {
-		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit operator opt-in, also surfaced via Validate diagnostics
+		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- explicit operator opt-in, also surfaced via Validate diagnostics
 	}
 
 	transport := &http.Transport{TLSClientConfig: tlsCfg}

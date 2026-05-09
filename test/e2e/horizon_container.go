@@ -212,7 +212,8 @@ func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) e
 		g.Go(func() error {
 			// Use the errgroup-derived context so a failure in one import
 			// cancels the rest instead of letting them run to completion.
-			cmd := exec.CommandContext(gctx, "mongoimport", // #nosec G204 -- controlled args, fixture filenames
+			cmd := exec.CommandContext(
+				gctx, "mongoimport", // #nosec G204 -- controlled args, fixture filenames
 				"--db=horizon",
 				"--jsonArray",
 				"--file="+filepath.Join(dbPath, name),

@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,6 +162,3 @@ func newCSR(t *testing.T, trustDomain string) []byte {
 	require.NoError(t, err)
 	return der
 }
-
-// suppress unused-package warning when only one of the test functions is run.
-var _ = atomic.AddInt32
