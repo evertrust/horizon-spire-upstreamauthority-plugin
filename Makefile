@@ -11,7 +11,7 @@ GOVULNCHECK    ?= govulncheck
 
 LDFLAGS        ?= -s -w -X main.version=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: all build test test-race lint vet tidy coverage e2e clean ci scan
+.PHONY: all build test test-race lint vet tidy coverage e2e fuzz spire-host clean ci scan
 
 all: build
 
@@ -39,6 +39,21 @@ coverage: test
 
 e2e:
 	$(GO) test -tags=e2e -race -count=1 -timeout=20m ./test/e2e/...
+
+# fuzz runs each fuzz target for FUZZTIME (default 30s) and stops at the
+# first failure. Override FUZZTIME to lengthen the run in nightly CI.
+FUZZTIME ?= 30s
+fuzz:
+	$(GO) test -run=NONE -fuzz=FuzzParseDNTemplate -fuzztime=$(FUZZTIME) ./pkg/horizon/
+	$(GO) test -run=NONE -fuzz=FuzzSplitDNFields -fuzztime=$(FUZZTIME) ./pkg/horizon/
+	$(GO) test -run=NONE -fuzz=FuzzDecodeOne -fuzztime=$(FUZZTIME) ./pkg/horizon/
+	$(GO) test -run=NONE -fuzz=FuzzParseChain -fuzztime=$(FUZZTIME) ./pkg/horizon/
+
+# spire-host runs the SPIRE plugin host conformance test from the dedicated
+# sub-module so the github.com/spiffe/spire dependency tree never lands in
+# the production go.mod.
+spire-host:
+	cd test/spirehost && $(GO) test -tags=spire_host -race -count=1 ./...
 
 scan:
 	$(GOSEC) -quiet $(PKG_LIST) || true
