@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -88,12 +89,17 @@ func TestBuildPrimaryAuth(t *testing.T) {
 		cfg := &Config{
 			Endpoint:     "https://horizon.example.com",
 			PasswordAuth: &PasswordAuthConfig{APIID: "id", APIKey: "key"},
+			Timeout:      45 * time.Second,
 		}
 		hcfg, err := buildPrimaryAuth(cfg, fs.read)
 		require.NoError(t, err)
 		require.NotNil(t, hcfg)
 		require.Equal(t, "id", hcfg.DefaultHeader["X-Api-ID"])
 		require.Equal(t, "key", hcfg.DefaultHeader["X-Api-Key"])
+		require.Equal(t, 45*time.Second, hcfg.HTTPClient.Timeout, "Config.Timeout must propagate to http.Client.Timeout")
+		tlsCfg := hcfg.GetTlsConfig()
+		require.Equal(t, uint16(tls.VersionTLS12), tlsCfg.MinVersion)
+		require.Equal(t, "horizon.example.com", tlsCfg.ServerName)
 
 		rev, err := buildRevocationAuth(cfg, fs.read)
 		require.NoError(t, err)

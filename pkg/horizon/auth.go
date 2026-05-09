@@ -76,34 +76,32 @@ func buildRevocationAuth(cfg *Config, readFile readFileFunc) (*horizon.Configura
 	}
 	// Attach the loaded JWT-PoP cert so the revocation HTTP signer added in a
 	// follow-up issue can pick it up from the configuration; without this the
-	// loaded credential would be silently discarded.
-	hcfg.GetTlsConfig().Certificates = []tls.Certificate{tlsCert}
+	// loaded credential would be silently discarded. SetCertAuth writes the
+	// certificate slice on the same *tls.Config that backs the transport this
+	// function installed in newHorizonConfiguration.
+	hcfg.SetCertAuth(tlsCert)
 	return hcfg, nil
 }
 
 // newHorizonConfiguration creates a base horizon-go Configuration and applies
-// the transport-level settings (CA bundle, proxy) shared across primary and
-// revocation channels.
+// the transport-level settings (timeout, TLS, proxy) shared across primary and
+// revocation channels. All TLS attributes are written directly on the local
+// *tls.Config before it is installed on the transport, so callers do not
+// depend on horizon-go.GetTlsConfig() returning the same pointer.
+//
+// parseConfig is the only valid producer of *Config: callers must not invoke
+// this function with an unvalidated configuration. The url.Parse fallback
+// below is defensive only.
 func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Configuration, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	// Pin ServerName explicitly from the configured endpoint so TLS verification
-	// uses the operator-declared host rather than relying on per-request URL
-	// extraction; this makes hostname mismatches surface as a clear error.
+
+	// Pin ServerName explicitly from the configured endpoint so TLS
+	// verification uses the operator-declared host rather than relying on
+	// per-request URL extraction; this makes hostname mismatches surface as a
+	// clear error. parseConfig has already validated cfg.Endpoint so the parse
+	// must succeed; the guarded fallback is defensive only.
 	if u, err := url.Parse(cfg.Endpoint); err == nil && u.Hostname() != "" {
 		tlsCfg.ServerName = u.Hostname()
-	}
-
-	hcfg := horizon.NewConfiguration()
-	// horizon.NewConfiguration defaults HTTPClient to http.DefaultClient, which
-	// would alias transport state across plugin instances and cause data races
-	// in concurrent tests. Give each configuration its own client and transport.
-	hcfg.HTTPClient = &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-		},
-	}
-	hcfg.Servers = horizon.ServerConfigurations{
-		horizon.ServerConfiguration{URL: cfg.Endpoint},
 	}
 
 	if cfg.CABundlePath != "" {
@@ -115,19 +113,33 @@ func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Confi
 		if !pool.AppendCertsFromPEM(bundle) {
 			return nil, fmt.Errorf("ca_bundle_path %q contains no PEM certificates", cfg.CABundlePath)
 		}
-		hcfg.GetTlsConfig().RootCAs = pool
+		tlsCfg.RootCAs = pool
 	}
 
 	if cfg.AllowInsecureEndpoint {
-		hcfg.GetTlsConfig().InsecureSkipVerify = true //nolint:gosec // explicit operator opt-in
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit operator opt-in, also surfaced via Validate diagnostics
 	}
 
+	transport := &http.Transport{TLSClientConfig: tlsCfg}
 	if cfg.ProxyURL != "" {
 		u, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
 			return nil, fmt.Errorf("parse proxy_url: %w", err)
 		}
-		hcfg.SetProxyUrl(u)
+		transport.Proxy = http.ProxyURL(u)
+	}
+
+	hcfg := horizon.NewConfiguration()
+	// horizon.NewConfiguration defaults HTTPClient to http.DefaultClient, which
+	// would alias transport state across plugin instances and cause data races
+	// in concurrent tests. Give each configuration its own client and transport
+	// and bound the configured request timeout.
+	hcfg.HTTPClient = &http.Client{
+		Transport: transport,
+		Timeout:   cfg.Timeout,
+	}
+	hcfg.Servers = horizon.ServerConfigurations{
+		horizon.ServerConfiguration{URL: cfg.Endpoint},
 	}
 
 	return hcfg, nil
