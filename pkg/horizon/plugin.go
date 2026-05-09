@@ -8,6 +8,7 @@ package horizon
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"os"
 	"sync"
 
@@ -102,13 +103,18 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	}
 
 	p.mtx.Lock()
+	// Reset previousCertID on every Configure so a stale ID accumulated while
+	// revoke-on-rotate was disabled cannot be revoked the first time the
+	// feature is enabled.
+	p.previousCertID = ""
 	p.config = cfg
 	p.primary = primaryClient
 	p.revoke = revokeClient
 	p.mtx.Unlock()
 
 	if l := p.snapshotLogger(); l != nil {
-		l.Info("horizon upstreamauthority plugin configured",
+		l.Info(
+			"horizon upstreamauthority plugin configured",
 			"endpoint", cfg.Endpoint,
 			"profile", cfg.Profile,
 			"primary_auth", primaryAuthLabel(cfg),
@@ -165,9 +171,9 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	}
 	trustDomain, err := validateCSR(csr, cfg.AllowedTrustDomains)
 	if err != nil {
-		// trustDomainAllowed failure surfaces as PermissionDenied; signature
-		// failures and other validation issues surface as InvalidArgument.
-		if isTrustDomainViolation(err) {
+		// Allowlist failure surfaces as PermissionDenied; signature failures
+		// and other validation issues surface as InvalidArgument.
+		if errors.Is(err, errTrustDomainNotAllowed) {
 			return status.Errorf(codes.PermissionDenied, "%v", err)
 		}
 		return status.Errorf(codes.InvalidArgument, "%v", err)
@@ -204,7 +210,8 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	if err != nil {
 		return status.Errorf(codes.Internal, "decode chain: %v", err)
 	}
-	logger.Info("Horizon issued SPIRE intermediate",
+	logger.Info(
+		"Horizon issued SPIRE intermediate",
 		"cert_id", result.CertificateID,
 		"leaf_dn", leaf.Subject.String(),
 		"chain_len", len(caChain),
@@ -214,11 +221,14 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		X509CaChain:       toPluginCerts(caChain),
 		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
 	}
+
+	// Update previousCertID before stream.Send so a transient send failure
+	// does not strand the new certificate's ID outside the revoke ledger.
+	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
+
 	if err := stream.Send(resp); err != nil {
 		return status.Errorf(codes.Internal, "stream send: %v", err)
 	}
-
-	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
 
 	// Hold the stream open until SPIRE cancels. SPIRE expects the
 	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
@@ -228,34 +238,11 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	return nil
 }
 
-// isTrustDomainViolation distinguishes the trust-domain allowlist failure
-// produced by validateCSR from other validation failures.
-func isTrustDomainViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	return contains(err.Error(), "allowed_trust_domains")
-}
-
-// contains is a tiny strings.Contains alias kept here so plugin.go does not
-// need to import the package solely for one helper.
-func contains(haystack, needle string) bool {
-	return haystack != "" && needle != "" && stringIndex(haystack, needle) >= 0
-}
-
-func stringIndex(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
 // handleRevokeOnRotate fires a best-effort revoke against the previously
 // minted certificate ID when the operator opted in. Failure is logged but
-// never propagated to SPIRE.
-func (p *Plugin) handleRevokeOnRotate(ctx context.Context, cfg *Config, revoke Client, newCertID string, logger hclog.Logger) {
+// never propagated to SPIRE. The revoke runs against a context detached from
+// the SPIRE stream so a SPIRE-side cancel cannot abort the revoke window.
+func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revoke Client, newCertID string, logger hclog.Logger) {
 	if !cfg.RevokePreviousOnRotate {
 		p.setPreviousCertID(newCertID)
 		return
@@ -264,6 +251,12 @@ func (p *Plugin) handleRevokeOnRotate(ctx context.Context, cfg *Config, revoke C
 	if previous == "" || revoke == nil {
 		return
 	}
+	// Detach from the stream context: the revoke is best-effort and must not
+	// be cancelled by SPIRE tearing the stream down. The configured timeout
+	// still bounds the call via the HTTP client.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	defer cancel()
+
 	err := revoke.SubmitRevoke(ctx, RevokeRequest{
 		CertificateID: previous,
 		Reason:        cfg.RevocationReason,
@@ -275,7 +268,8 @@ func (p *Plugin) handleRevokeOnRotate(ctx context.Context, cfg *Config, revoke C
 		return
 	}
 	if logger != nil {
-		logger.Info("revoked previous SPIRE intermediate",
+		logger.Info(
+			"revoked previous SPIRE intermediate",
 			"previous_cert_id", previous,
 			"reason", cfg.RevocationReason,
 		)

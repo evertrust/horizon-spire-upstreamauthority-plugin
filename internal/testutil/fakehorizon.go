@@ -114,7 +114,9 @@ func (f *FakeHorizon) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/requests/submit" && r.Method == http.MethodPost:
 		f.handleSubmit(w, r)
-	case len(r.URL.Path) > len("/api/v1/rfc5280/tc/") && r.URL.Path[:len("/api/v1/rfc5280/tc/")] == "/api/v1/rfc5280/tc/":
+	case r.URL.Path == "/api/v1/rfc5280/tc" && r.Method == http.MethodPost:
+		f.handleTC(w, r)
+	case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/rfc5280/tc/") && r.URL.Path[:len("/api/v1/rfc5280/tc/")] == "/api/v1/rfc5280/tc/":
 		f.handleTC(w, r)
 	default:
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)

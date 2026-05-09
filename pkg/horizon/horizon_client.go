@@ -17,6 +17,23 @@ import (
 	horizon "github.com/evertrust/horizon-go/v2"
 )
 
+// maxHorizonResponseBytes caps the size of any Horizon HTTP response we will
+// read into memory. Large responses are truncated with an explicit error so a
+// runaway server cannot exhaust plugin memory.
+const maxHorizonResponseBytes = 4 << 20 // 4 MiB
+
+// httpStatusError carries the HTTP status code from a non-2xx Horizon
+// response. The body is intentionally not retained.
+type httpStatusError struct {
+	method string
+	path   string
+	code   int
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("horizon %s %s returned HTTP %d", e.method, e.path, e.code)
+}
+
 // EnrollRequest is the plugin-internal request shape for issuing a SPIRE
 // intermediate CA through Horizon WebRA. It is intentionally decoupled from
 // the horizon-go model types so tests can build requests without depending on
@@ -180,15 +197,24 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 	if leafPEM == "" {
 		return nil, errors.New("empty leaf PEM")
 	}
-	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/rfc5280/tc", []byte(fmt.Sprintf(`%q`, leafPEM)))
+	body, err := json.Marshal(leafPEM)
 	if err != nil {
-		// Some Horizon deployments only accept the path-parameter form;
-		// retry once with the URL-escaped PEM in the path before giving up.
-		alt, altErr := c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+url.PathEscape(leafPEM), nil)
-		if altErr != nil {
+		return nil, fmt.Errorf("marshal leaf PEM for chain fetch: %w", err)
+	}
+	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/rfc5280/tc", body)
+	if err != nil {
+		// Fall back to the path-parameter GET form only when the server
+		// signalled the route is unavailable (404 or 405). Any other failure
+		// (network error, TLS error, 5xx) is propagated immediately so the
+		// fallback does not silently mask a real failure.
+		var hse *httpStatusError
+		if !errors.As(err, &hse) || (hse.code != http.StatusNotFound && hse.code != http.StatusMethodNotAllowed) {
 			return nil, err
 		}
-		respBytes = alt
+		respBytes, err = c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+url.PathEscape(leafPEM), nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return decodeChainResponse(respBytes)
 }
@@ -217,17 +243,19 @@ func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []b
 	}
 	defer resp.Body.Close()
 
-	respBody, readErr := io.ReadAll(resp.Body)
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHorizonResponseBytes+1))
 	if readErr != nil {
 		return nil, fmt.Errorf("read response body: %w", readErr)
 	}
+	if int64(len(respBody)) > maxHorizonResponseBytes {
+		return nil, fmt.Errorf("horizon %s %s response exceeds %d bytes", method, path, maxHorizonResponseBytes)
+	}
 	if resp.StatusCode >= 400 {
-		// Surface a redacted error: we deliberately do not include the body to
-		// avoid leaking field values from a misformed config back into SPIRE
-		// logs. Operators see the HTTP status and the path; full body details
-		// are available in the Horizon server logs.
+		// Surface a redacted error carrying the HTTP status code only. The
+		// raw body is discarded so a misformed config or upstream error
+		// message cannot echo field values back into SPIRE logs.
 		_ = respBody
-		return nil, fmt.Errorf("horizon %s %s returned HTTP %d", method, path, resp.StatusCode)
+		return nil, &httpStatusError{method: method, path: path, code: resp.StatusCode}
 	}
 	return respBody, nil
 }

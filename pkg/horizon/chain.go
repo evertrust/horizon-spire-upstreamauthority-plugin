@@ -4,6 +4,7 @@
 package horizon
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -45,6 +46,9 @@ func parseChain(leafBlob string, chainBlobs []string) (*x509.Certificate, []*x50
 	}
 
 	root := chain[len(chain)-1]
+	if !root.IsCA || !bytes.Equal(root.RawIssuer, root.RawSubject) {
+		return nil, nil, nil, errors.New("last chain entry is not a self-signed CA: refusing to treat it as the trust anchor")
+	}
 	intermediates := chain[:len(chain)-1]
 
 	caChain := make([]*x509.Certificate, 0, 1+len(intermediates))

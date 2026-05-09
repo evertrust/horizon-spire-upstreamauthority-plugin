@@ -198,4 +198,3 @@ func TestBuildEnrollRequest(t *testing.T) {
 	require.Equal(t, "0.1.0", req.Labels[labelPluginVersion])
 	require.Equal(t, "prod", req.Labels["environment"])
 }
-

@@ -27,6 +27,12 @@ const (
 	issuedByPlugin     = "horizon-spire-upstreamauthority-plugin"
 )
 
+// errTrustDomainNotAllowed is returned by validateCSR when the CSR's trust
+// domain is not in the operator-supplied allowlist. Callers use errors.Is to
+// distinguish this category from other validation failures so the gRPC status
+// mapping does not depend on string matching.
+var errTrustDomainNotAllowed = errors.New("trust domain not permitted by allowed_trust_domains")
+
 // extractTrustDomain returns the trust domain extracted from the first SPIFFE
 // URI SAN on the CSR. The empty string and a nil error are returned when the
 // CSR carries no spiffe:// URI; callers decide whether that is fatal.
@@ -228,8 +234,7 @@ func validateCSR(csr *x509.CertificateRequest, allowlist []string) (string, erro
 	}
 	td := extractTrustDomain(csr)
 	if !trustDomainAllowed(allowlist, td) {
-		return td, fmt.Errorf("trust domain %q is not permitted by allowed_trust_domains", td)
+		return td, fmt.Errorf("%w: trust domain %q", errTrustDomainNotAllowed, td)
 	}
 	return td, nil
 }
-

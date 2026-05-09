@@ -131,6 +131,19 @@ func mustCert(t *testing.T) *x509.Certificate {
 	return c
 }
 
+func TestParseChainRejectsNonCARoot(t *testing.T) {
+	t.Parallel()
+
+	root, rootKey := selfSignedCert(t, "root")
+	inter, _ := signedBy(t, "intermediate", root, rootKey)
+	leaf := mustCert(t)
+
+	// Last entry is an intermediate (not self-signed); parseChain must refuse.
+	_, _, _, err := parseChain(toPEM(leaf), []string{toPEM(inter)})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "self-signed")
+}
+
 func TestToPluginCerts(t *testing.T) {
 	t.Parallel()
 
