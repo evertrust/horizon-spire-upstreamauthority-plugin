@@ -17,7 +17,7 @@ Pre-release. This is a work in progress; the first tagged release will be `v0.1.
 
 ## Requirements
 
-- Go 1.23 or newer (build only)
+- Go 1.26 or newer (build only)
 - SPIRE Server 1.10 or newer
 - Evertrust Horizon 2.7 or newer with at least one WebRA profile configured to issue intermediate CAs
 - A Horizon identity (local account or mTLS certificate) authorized to submit enroll requests on that profile

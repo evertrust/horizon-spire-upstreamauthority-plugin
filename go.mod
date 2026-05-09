@@ -1,6 +1,6 @@
 module github.com/evertrust/horizon-spire-upstreamauthority-plugin
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/evertrust/horizon-go/v2 v2.9.1
