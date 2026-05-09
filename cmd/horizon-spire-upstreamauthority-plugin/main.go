@@ -6,10 +6,11 @@
 package main
 
 import (
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/pkg/horizon"
 	"github.com/spiffe/spire-plugin-sdk/pluginmain"
 	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
+
+	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/pkg/horizon"
 )
 
 // version is set at build time via -ldflags.

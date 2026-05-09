@@ -79,7 +79,11 @@ func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Confi
 	// horizon.NewConfiguration defaults HTTPClient to http.DefaultClient, which
 	// would alias transport state across plugin instances and cause data races
 	// in concurrent tests. Give each configuration its own client and transport.
-	hcfg.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{}}}
+	hcfg.HTTPClient = &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
 	hcfg.Servers = horizon.ServerConfigurations{
 		horizon.ServerConfiguration{URL: cfg.Endpoint},
 	}
