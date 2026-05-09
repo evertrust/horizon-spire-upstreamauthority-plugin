@@ -1,0 +1,294 @@
+// Copyright 2026 Evertrust SAS
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build e2e
+
+// Package e2e contains the integration test suite that exercises the plugin
+// against a real Horizon instance brought up via testcontainers-go. The
+// suite is gated by the e2e build tag and the HORIZON_LICENSE environment
+// variable (the Horizon image refuses to start without a license). Run with
+//
+//	make e2e
+//
+// or
+//
+//	go test -tags=e2e -count=1 ./test/e2e/...
+//
+// Required environment:
+//
+//	HORIZON_LICENSE - contents of a valid Horizon license
+//	HRZ_VERSION     - Horizon container tag (e.g. "2.9.0")
+//	MONGO_VERSION   - MongoDB container tag (e.g. "7.0")
+//
+// The DB dump under fixtures/horizon_conf/<major>/db must match HRZ_VERSION.
+package e2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
+	"golang.org/x/sync/errgroup"
+)
+
+// Defaults credential / profile names match the DB dumps under fixtures/.
+// They are the conventional Horizon admin credentials used across the
+// terraform-provider-horizon e2e suite.
+const (
+	AdminUsername      = "administrator"
+	AdminPassword      = "kVQF8XWPbrSTSx32QFhZUMbU" // #nosec G101 -- test-only fixture credential
+	IntermediateCAProf = "spire-intermediate-ca"
+)
+
+// HorizonInstance bundles the three containers that make up a working
+// Horizon deployment: MongoDB, the Horizon application, and an Nginx in
+// front of Horizon to terminate TLS and serve REST. The Docker network is
+// owned by the instance and removed by Down so repeated suite runs do not
+// exhaust the daemon's address pool.
+type HorizonInstance struct {
+	Mongo   testcontainers.Container
+	Horizon testcontainers.Container
+	Nginx   testcontainers.Container
+	HTTPURL string
+	netRm   func(context.Context) error
+}
+
+// Up brings up the three containers, loads the Horizon database dump, and
+// returns a HorizonInstance pointing at the Nginx HTTP endpoint. The caller
+// is responsible for invoking Down on test cleanup.
+//
+// The function returns errSkip when HORIZON_LICENSE is unset, signalling to
+// the caller that the test should be skipped. Any other error is treated as
+// a setup failure.
+func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
+	t.Helper()
+
+	license := os.Getenv("HORIZON_LICENSE")
+	if license == "" {
+		return nil, errSkip
+	}
+
+	hrzVersion := envOrDefault("HRZ_VERSION", "2.9.0")
+	mongoVersion := envOrDefault("MONGO_VERSION", "7.0")
+
+	netResource, err := network.New(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("docker network: %w", err)
+	}
+	cleanupNet := func() { _ = netResource.Remove(ctx) }
+
+	mongo, mongoExternal, err := startMongo(ctx, mongoVersion, netResource.Name)
+	if err != nil {
+		cleanupNet()
+		return nil, fmt.Errorf("mongo: %w", err)
+	}
+
+	if err := loadDBDump(ctx, t, hrzVersion, mongoExternal); err != nil {
+		_ = mongo.Terminate(ctx)
+		cleanupNet()
+		return nil, fmt.Errorf("load db dump: %w", err)
+	}
+
+	hrzName := fmt.Sprintf("horizon-%d", time.Now().UnixNano())
+	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(ctx, mongo), netResource.Name)
+	if err != nil {
+		_ = mongo.Terminate(ctx)
+		cleanupNet()
+		return nil, fmt.Errorf("horizon: %w", err)
+	}
+
+	nginx, httpURL, err := startNginx(ctx, hrzName, netResource.Name)
+	if err != nil {
+		_ = horizon.Terminate(ctx)
+		_ = mongo.Terminate(ctx)
+		cleanupNet()
+		return nil, fmt.Errorf("nginx: %w", err)
+	}
+
+	return &HorizonInstance{
+		Mongo:   mongo,
+		Horizon: horizon,
+		Nginx:   nginx,
+		HTTPURL: httpURL,
+		netRm:   netResource.Remove,
+	}, nil
+}
+
+// Down terminates every container in reverse start order, removes the Docker
+// network, and ignores the individual termination errors so cleanup always
+// runs to completion even after partial setup failures.
+func (h *HorizonInstance) Down(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	if h.Nginx != nil {
+		_ = h.Nginx.Terminate(ctx)
+	}
+	if h.Horizon != nil {
+		_ = h.Horizon.Terminate(ctx)
+	}
+	if h.Mongo != nil {
+		_ = h.Mongo.Terminate(ctx)
+	}
+	if h.netRm != nil {
+		_ = h.netRm(ctx)
+	}
+}
+
+// errSkip is the sentinel returned by Up when prerequisites are missing. The
+// suite_test treats it as a t.Skip so the suite is silent in environments
+// without Horizon credentials.
+var errSkip = errors.New("e2e prerequisites missing: set HORIZON_LICENSE")
+
+func envOrDefault(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func startMongo(ctx context.Context, version, networkName string) (testcontainers.Container, string, error) {
+	req := testcontainers.ContainerRequest{
+		Image:        "mongo:" + version,
+		ExposedPorts: []string{"27017/tcp"},
+		WaitingFor: wait.ForAll(
+			wait.ForLog("aiting for connections"),
+			wait.ForListeningPort("27017/tcp"),
+		),
+		Networks: []string{networkName},
+	}
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	endpoint, err := c.Endpoint(ctx, "mongodb")
+	if err != nil {
+		_ = c.Terminate(ctx)
+		return nil, "", err
+	}
+	return c, endpoint + "/horizon", nil
+}
+
+func mongoInternalCS(ctx context.Context, mongo testcontainers.Container) string {
+	insp, err := mongo.Inspect(ctx)
+	if err != nil {
+		return ""
+	}
+	// Docker prefixes container names with "/"; Podman does not. TrimPrefix
+	// is a no-op when the prefix is absent so the call is safe on both.
+	return fmt.Sprintf("mongodb://%s:27017/horizon", strings.TrimPrefix(insp.Name, "/"))
+}
+
+func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) error {
+	t.Helper()
+	major := strings.Join(strings.Split(version, ".")[:2], ".")
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	dbPath := filepath.Join(cwd, "fixtures", "horizon_conf", major, "db")
+	entries, err := os.ReadDir(dbPath)
+	if err != nil {
+		return fmt.Errorf("read fixtures %s: %w (download from terraform-provider-horizon)", dbPath, err)
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		g.Go(func() error {
+			// Use the errgroup-derived context so a failure in one import
+			// cancels the rest instead of letting them run to completion.
+			cmd := exec.CommandContext(gctx, "mongoimport", // #nosec G204 -- controlled args, fixture filenames
+				"--db=horizon",
+				"--jsonArray",
+				"--file="+filepath.Join(dbPath, name),
+				externalCS,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("mongoimport %s: %w\n%s", name, err, out)
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
+func startHorizon(ctx context.Context, name, version, license, mongoCS, networkName string) (testcontainers.Container, error) {
+	req := testcontainers.ContainerRequest{
+		Name:       name,
+		Image:      "quay.io/evertrust/horizon:" + version,
+		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
+		Networks:   []string{networkName},
+		Env: map[string]string{
+			// LICENSE is the Horizon container env key for the license value.
+			// Do not log the `license` variable; GitHub Actions redacts the
+			// raw secret string but a derived value would not be redacted.
+			"LICENSE":                 license,
+			"MONGODB_URI":             mongoCS,
+			"APPLICATION_SECRET":      "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
+			"EVENT_SEAL_SECRET":       "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
+			"HOSTS_ALLOWED.0":         ".",
+			"HTTP_CERTIFICATE_HEADER": "SSL_CLIENT_CERT",
+			"ACME_URL_SCHEME":         "http",
+		},
+	}
+	return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+}
+
+func startNginx(ctx context.Context, horizonName, networkName string) (testcontainers.Container, string, error) {
+	req := testcontainers.ContainerRequest{
+		Image:        "nginx:1",
+		ExposedPorts: []string{"80/tcp"},
+		WaitingFor:   wait.ForListeningPort("80/tcp").WithStartupTimeout(30 * time.Second),
+		Networks:     []string{networkName},
+		Env: map[string]string{
+			"HORIZON_HOST": horizonName,
+			"HORIZON_PORT": "9000",
+		},
+		Files: []testcontainers.ContainerFile{
+			{
+				HostFilePath:      filepath.Join("etc", "nginx", "templates", "nginx.conf.template"),
+				ContainerFilePath: "/etc/nginx/templates/nginx.conf.template",
+				FileMode:          0o644,
+			},
+		},
+	}
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	host, err := c.Host(ctx)
+	if err != nil {
+		_ = c.Terminate(ctx)
+		return nil, "", err
+	}
+	port, err := c.MappedPort(ctx, "80/tcp")
+	if err != nil {
+		_ = c.Terminate(ctx)
+		return nil, "", err
+	}
+	return c, fmt.Sprintf("http://%s:%s", host, port.Port()), nil
+}
+
+// IsSkip reports whether err signals missing e2e prerequisites.
+func IsSkip(err error) bool { return errors.Is(err, errSkip) }
