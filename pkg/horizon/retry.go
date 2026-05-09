@@ -91,13 +91,18 @@ func (p *retryPolicy) shouldRetry(err error) bool {
 
 // delayFor computes the backoff duration for the given attempt. The base
 // delay doubles per attempt and is multiplied by a jitter factor in [0.5, 1.5)
-// so concurrent clients do not stampede a recovering Horizon.
+// so concurrent clients do not stampede a recovering Horizon. The shift is
+// capped at 30 to avoid signed-int64 overflow when an operator misconfigures
+// max_retries to a large value.
 func (p *retryPolicy) delayFor(attempt int) time.Duration {
 	if p.baseDelay <= 0 {
 		return 0
 	}
-	multiplier := 1 << uint(attempt) //nolint:gosec // attempt is bounded by maxRetries
-	base := time.Duration(multiplier) * p.baseDelay
+	if attempt > 30 {
+		attempt = 30
+	}
+	multiplier := time.Duration(1) << uint(attempt) //nolint:gosec // attempt clamped to <=30
+	base := multiplier * p.baseDelay
 	jitterFactor := 0.5 + p.jitter() // [0.5, 1.5)
 	return time.Duration(float64(base) * jitterFactor)
 }

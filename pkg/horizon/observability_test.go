@@ -50,7 +50,7 @@ func TestMetricsServerStartsAndExposesSeries(t *testing.T) {
 	m, err := newMetricsServer("127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		shutdownAll(m, nil)
+		shutdownAll(m)
 	})
 
 	require.NotEmpty(t, m.addr())

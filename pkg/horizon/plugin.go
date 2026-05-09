@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"os"
-	"reflect"
 	"sync"
 	"time"
 
@@ -40,7 +39,7 @@ type Plugin struct {
 	hooks struct {
 		getEnv           func(string) string
 		readFile         readFileFunc
-		newHorizonClient func(cfg *horizon.Configuration) (Client, error)
+		newHorizonClient func(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error)
 	}
 }
 
@@ -54,7 +53,7 @@ func New() *Plugin {
 	p := &Plugin{}
 	p.hooks.getEnv = os.Getenv
 	p.hooks.readFile = os.ReadFile
-	p.hooks.newHorizonClient = newHorizonAPIClient
+	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
 	return p
 }
 
@@ -91,25 +90,26 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	primaryHC, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
-		shutdownAll(metrics, nil)
+		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
-	primaryClient, err := p.buildClientWithObservability(primaryHC, cfg, metrics)
+	retry := defaultRetryPolicy(cfg)
+	primaryClient, err := p.hooks.newHorizonClient(primaryHC, retry, metrics)
 	if err != nil {
-		shutdownAll(metrics, nil)
+		shutdownAll(metrics)
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
 	}
 
 	revokeHC, err := buildRevocationAuth(cfg, p.hooks.readFile)
 	if err != nil {
-		shutdownAll(metrics, nil)
+		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build revocation auth: %v", err)
 	}
 	revokeClient := primaryClient
 	if revokeHC != nil {
-		revokeClient, err = p.buildClientWithObservability(revokeHC, cfg, metrics)
+		revokeClient, err = p.hooks.newHorizonClient(revokeHC, retry, metrics)
 		if err != nil {
-			shutdownAll(metrics, nil)
+			shutdownAll(metrics)
 			return nil, status.Errorf(codes.Internal, "build revocation horizon client: %v", err)
 		}
 	}
@@ -128,7 +128,7 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	// Stop the previous metrics listener (if any) outside the lock so
 	// shutdown does not hold the plugin mutex.
-	shutdownAll(previousMetrics, nil)
+	shutdownAll(previousMetrics)
 
 	if l := p.snapshotLogger(); l != nil {
 		l.Info(
@@ -344,24 +344,6 @@ func (p *Plugin) PublishJWTKeyAndSubscribe(*upstreamauthorityv1.PublishJWTKeyReq
 // maintain a local trust bundle.
 func (p *Plugin) SubscribeToLocalBundle(*upstreamauthorityv1.SubscribeToLocalBundleRequest, upstreamauthorityv1.UpstreamAuthority_SubscribeToLocalBundleServer) error {
 	return status.Error(codes.Unimplemented, "the horizon plugin does not maintain a local trust bundle")
-}
-
-// buildClientWithObservability composes the test-friendly hook
-// (newHorizonClient) with the production observability layer. When the hook
-// is the default (newHorizonAPIClient), it is upgraded to the
-// retry-and-metrics-aware constructor so the production HTTP path observes
-// retries and Prometheus counters. Tests that substitute hooks.newHorizonClient
-// retain full control and observe nothing.
-func (p *Plugin) buildClientWithObservability(hcfg *horizon.Configuration, cfg *Config, metrics *metricsServer) (Client, error) {
-	hookFn := p.hooks.newHorizonClient
-	// Address comparison: when the hook still points at the default factory,
-	// upgrade it to the observability-aware variant.
-	defaultPtr := reflect.ValueOf(newHorizonAPIClient).Pointer()
-	hookPtr := reflect.ValueOf(hookFn).Pointer()
-	if hookPtr == defaultPtr {
-		return newHorizonAPIClientWithObservability(hcfg, defaultRetryPolicy(cfg), metrics)
-	}
-	return hookFn(hcfg)
 }
 
 // snapshotLogger returns the current logger under a read lock so callers do

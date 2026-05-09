@@ -105,13 +105,6 @@ type horizonAPIClient struct {
 	metrics *metricsServer
 }
 
-// newHorizonAPIClient builds an adapter from a configured horizon-go/v2
-// Configuration. Returns an error when the configuration carries no server
-// URL or HTTP client.
-func newHorizonAPIClient(cfg *horizon.Configuration) (Client, error) {
-	return newHorizonAPIClientWithObservability(cfg, nil, nil)
-}
-
 // newHorizonAPIClientWithObservability is the production constructor used by
 // Plugin.Configure. retry and metrics may be nil to disable each feature.
 func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error) {
@@ -138,6 +131,13 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *ret
 }
 
 // SubmitEnroll submits an enroll request and fetches the trust chain.
+//
+// Retry semantics: the underlying do() retries transient HTTP failures
+// (5xx, 408, 429, network errors). If Horizon stored the certificate before
+// returning a transient failure, the retried submission produces a duplicate
+// enroll request. WebRA does not expose an idempotency token, so this is
+// at-least-once semantics. Operators that cannot tolerate ghost pending
+// requests should set max_retries = 0.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
 	body, err := json.Marshal(buildSubmitEnrollPayload(req))
 	if err != nil {

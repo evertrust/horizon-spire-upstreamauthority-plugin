@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -405,17 +406,15 @@ func hasFatal(diags []Diagnostic) bool {
 }
 
 // looksLikeListenAddr returns true when the address has a parseable host:port
-// pair. The host may be empty (binds all interfaces); the port must be
-// numeric.
+// pair with a numeric port. The host may be empty (binds all interfaces).
 func looksLikeListenAddr(addr string) bool {
-	host, port, err := net.SplitHostPort(addr)
+	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return false
 	}
-	if port == "" {
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return false
 	}
-	_ = host
 	return true
 }
 

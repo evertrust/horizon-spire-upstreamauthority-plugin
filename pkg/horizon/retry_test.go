@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,8 +17,10 @@ import (
 
 // fakeClock returns a deterministic now() function and a record of every
 // sleep invocation, so tests can assert the exact backoff sequence without
-// burning real time.
+// burning real time. The mutex makes it safe for concurrent retryPolicy.run
+// invocations should future tests need them.
 type fakeClock struct {
+	mu     sync.Mutex
 	t      time.Time
 	sleeps []time.Duration
 }
@@ -26,11 +29,26 @@ func newFakeClock() *fakeClock {
 	return &fakeClock{t: time.Unix(1700000000, 0)}
 }
 
-func (c *fakeClock) now() time.Time { return c.t }
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
 func (c *fakeClock) sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sleeps = append(c.sleeps, d)
 	c.t = c.t.Add(d)
 	return nil
+}
+
+func (c *fakeClock) recordedSleeps() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]time.Duration, len(c.sleeps))
+	copy(out, c.sleeps)
+	return out
 }
 
 // fixedJitter always returns the same value so the multiplier in delayFor is
@@ -57,7 +75,7 @@ func TestRetryRunSuccessOnFirstAttempt(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
-	require.Empty(t, clock.sleeps)
+	require.Empty(t, clock.recordedSleeps())
 }
 
 func TestRetryRunRetriesTransientThenSucceeds(t *testing.T) {
@@ -82,7 +100,7 @@ func TestRetryRunRetriesTransientThenSucceeds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 3, attempts)
-	require.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, clock.sleeps)
+	require.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, clock.recordedSleeps())
 }
 
 func TestRetryRunStopsAtBudget(t *testing.T) {
@@ -104,7 +122,7 @@ func TestRetryRunStopsAtBudget(t *testing.T) {
 	})
 	require.ErrorIs(t, err, transient)
 	require.Equal(t, 3, attempts, "1 initial + 2 retries")
-	require.Len(t, clock.sleeps, 2)
+	require.Len(t, clock.recordedSleeps(), 2)
 }
 
 func TestRetryRunDoesNotRetryTerminalError(t *testing.T) {
@@ -126,7 +144,7 @@ func TestRetryRunDoesNotRetryTerminalError(t *testing.T) {
 	})
 	require.ErrorIs(t, err, terminal)
 	require.Equal(t, 1, attempts)
-	require.Empty(t, clock.sleeps)
+	require.Empty(t, clock.recordedSleeps())
 }
 
 func TestRetryRunRetriesNetworkError(t *testing.T) {

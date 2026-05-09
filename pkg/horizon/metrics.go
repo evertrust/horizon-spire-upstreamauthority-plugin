@@ -8,12 +8,16 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// mintDurationBuckets is sized to the latency profile of a real Horizon
+// WebRA enroll plus chain fetch (typically 200 ms - 5 s). DefBuckets'
+// .005-.5s tail is wasted for that workload.
+var mintDurationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0}
 
 // metricsServer wraps the optional Prometheus exposition listener plus the
 // concrete instruments the plugin updates. When MetricsAddr is empty no
@@ -45,7 +49,7 @@ func newMetricsServer(addr string) (*metricsServer, error) {
 			prometheus.HistogramOpts{
 				Name:    "horizon_spire_mint_duration_seconds",
 				Help:    "End-to-end MintX509CAAndSubscribe duration including the Horizon submit and chain fetch.",
-				Buckets: prometheus.DefBuckets,
+				Buckets: mintDurationBuckets,
 			},
 		),
 		requestTotal: prometheus.NewCounterVec(
@@ -71,6 +75,9 @@ func newMetricsServer(addr string) (*metricsServer, error) {
 	m.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	m.listener = listener
 	go func() {
@@ -126,22 +133,14 @@ func (m *metricsServer) addr() string {
 // teardown to prevent a stuck listener from blocking the host.
 var shutdownTimeout = 5 * time.Second
 
-// shutdownAll is a small helper that takes a metricsServer pointer and
-// triggers an asynchronous shutdown bounded by shutdownTimeout. Errors are
-// swallowed; a stuck shutdown is logged by the caller, not by the helper.
-func shutdownAll(m *metricsServer, wg *sync.WaitGroup) {
+// shutdownAll synchronously stops the metrics server, bounded by
+// shutdownTimeout, and discards the result. Synchronous semantics keep the
+// listener lifecycle deterministic across reconfigure.
+func shutdownAll(m *metricsServer) {
 	if m == nil {
 		return
 	}
-	if wg != nil {
-		wg.Add(1)
-	}
-	go func() {
-		if wg != nil {
-			defer wg.Done()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		_ = m.shutdown(ctx)
-	}()
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	_ = m.shutdown(ctx)
 }

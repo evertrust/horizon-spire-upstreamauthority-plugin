@@ -13,13 +13,14 @@ import (
 const requestIDHeader = "X-Request-Id"
 
 // newRequestID returns a fresh RFC 4122 v4 UUID string. crypto/rand backs the
-// random source so the identifiers are unguessable; the failure mode (rand
-// read error) returns a deterministic sentinel so the caller never has to
-// handle an error and the mint flow does not depend on entropy availability.
+// random source so the identifiers are unguessable. On rand failure (very
+// rare on Linux post-boot) the empty string is returned; callers treat that
+// as "no correlation ID available" and skip the X-Request-Id header rather
+// than send a guessable or duplicated sentinel.
 func newRequestID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "00000000-0000-4000-8000-000000000000"
+		return ""
 	}
 	// Set version (4) and variant (10xx) bits per RFC 4122.
 	b[6] = (b[6] & 0x0f) | 0x40
