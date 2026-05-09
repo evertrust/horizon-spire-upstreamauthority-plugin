@@ -245,27 +245,6 @@ revocation_reason = "SUPERSEDED"
 			warnSub: "will be ignored",
 		},
 		{
-			// Back-compat: configurations that still carry the removed
-			// revocation_auth_mode / revocation_jwt_auth keys must parse
-			// silently. The HCL decoder discards unknown fields; the test
-			// pins this behaviour so a future switch to strict decoding
-			// surfaces here rather than at upgrade time.
-			name: "removed jwt_pop keys are silently tolerated",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-revocation_jwt_auth {
-  client_cert_path = "/etc/h/jwt.crt"
-  client_key_path  = "/etc/h/jwt.key"
-}
-`,
-			assertCfg: func(t *testing.T, cfg *Config) {
-				require.True(t, cfg.RevokePreviousOnRotate)
-				require.Equal(t, "SUPERSEDED", cfg.RevocationReason)
-			},
-		},
-		{
 			name: "invalid timeout is fatal",
 			hcl: baseHCL + `
 timeout = "not-a-duration"

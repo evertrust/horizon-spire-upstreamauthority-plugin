@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-### Removed
-
-- `revocation_auth_mode` and `revocation_jwt_auth` configuration keys, plus the `HORIZON_REVOCATION_JWT_*` environment variables. The plugin asks Horizon to issue a SPIRE intermediate, but SPIRE Server (not the plugin) holds the corresponding private key, so a JWT proof-of-possession revocation channel is infeasible. Revocation reuses the issuance identity. Existing HCL configurations carrying these keys are still accepted and the keys are silently ignored.
-
 ## [0.1.0] - 2026-05-09
 
 First open-source release.
