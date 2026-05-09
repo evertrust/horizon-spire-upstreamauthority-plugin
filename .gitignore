@@ -1,5 +1,5 @@
 # Local-only directories
-docs/
+internal-docs/
 .claude/
 
 # Build artifacts
