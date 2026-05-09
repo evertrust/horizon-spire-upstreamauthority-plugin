@@ -68,7 +68,7 @@ func decodeOne(in string) (*x509.Certificate, error) {
 	}
 
 	if block, _ := pem.Decode([]byte(in)); block != nil {
-		if block.Type != "" && block.Type != "CERTIFICATE" {
+		if block.Type != "CERTIFICATE" {
 			return nil, fmt.Errorf("unexpected PEM type %q", block.Type)
 		}
 		return x509.ParseCertificate(block.Bytes)

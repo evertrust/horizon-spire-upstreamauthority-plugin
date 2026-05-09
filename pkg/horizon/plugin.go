@@ -309,10 +309,15 @@ func (p *Plugin) SubscribeToLocalBundle(*upstreamauthorityv1.SubscribeToLocalBun
 }
 
 // snapshotLogger returns the current logger under a read lock so callers do
-// not race with SetLogger during startup.
+// not race with SetLogger during startup. A null logger is returned when
+// SetLogger has not been called yet so direct callers (tests, fuzzers, future
+// embedded uses) cannot panic on a nil logger.
 func (p *Plugin) snapshotLogger() hclog.Logger {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
+	if p.logger == nil {
+		return hclog.NewNullLogger()
+	}
 	return p.logger
 }
 
