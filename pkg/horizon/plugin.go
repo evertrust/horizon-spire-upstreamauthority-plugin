@@ -91,7 +91,7 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.mtx.Unlock()
 	shutdownAll(previousMetrics)
 
-	metrics, err := newMetricsServer(cfg.MetricsAddr)
+	metrics, err := newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
 	}

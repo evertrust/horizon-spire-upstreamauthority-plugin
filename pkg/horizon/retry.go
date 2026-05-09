@@ -102,7 +102,9 @@ func (p *retryPolicy) delayFor(attempt int) time.Duration {
 	if attempt > 30 {
 		attempt = 30
 	}
-	multiplier := time.Duration(1) << uint(attempt) //nolint:gosec // attempt clamped to <=30
+	// Go 1.13+ allows signed shift counts. attempt is clamped to [0, 30] so
+	// the resulting Duration cannot overflow int64.
+	multiplier := time.Duration(1) << attempt
 	base := multiplier * p.baseDelay
 	jitterFactor := 0.5 + p.jitter() // [0.5, 1.5)
 	return time.Duration(float64(base) * jitterFactor)

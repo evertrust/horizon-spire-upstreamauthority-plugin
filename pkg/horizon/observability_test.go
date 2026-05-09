@@ -47,7 +47,7 @@ func TestStatusLabel(t *testing.T) {
 func TestMetricsServerStartsAndExposesSeries(t *testing.T) {
 	t.Parallel()
 
-	m, err := newMetricsServer("127.0.0.1:0")
+	m, err := newMetricsServer("127.0.0.1:0", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		shutdownAll(m)
@@ -84,7 +84,7 @@ func TestMetricsServerNilSafe(t *testing.T) {
 
 func TestMetricsServerEmptyAddrDoesNotListen(t *testing.T) {
 	t.Parallel()
-	m, err := newMetricsServer("")
+	m, err := newMetricsServer("", nil)
 	require.NoError(t, err)
 	require.Equal(t, "", m.addr())
 	require.NoError(t, m.shutdown(context.Background()))

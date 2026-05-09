@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -30,13 +31,17 @@ type metricsServer struct {
 
 	srv      *http.Server
 	listener net.Listener
-	serveErr chan error
 }
 
 // newMetricsServer registers instruments and, when addr is non-empty, starts
 // an HTTP server exposing them at /metrics. The listener is created
 // synchronously so a Configure failure surfaces an addr conflict immediately.
-func newMetricsServer(addr string) (*metricsServer, error) {
+// The supplied logger receives any non-graceful Serve error after startup so
+// crashes do not vanish silently. A nil logger is replaced with a null one.
+func newMetricsServer(addr string, logger hclog.Logger) (*metricsServer, error) {
+	if logger == nil {
+		logger = hclog.NewNullLogger()
+	}
 	m := &metricsServer{
 		registry: prometheus.NewRegistry(),
 		mintTotal: prometheus.NewCounterVec(
@@ -81,30 +86,15 @@ func newMetricsServer(addr string) (*metricsServer, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 	m.listener = listener
-	m.serveErr = make(chan error, 1)
 	go func() {
 		err := m.srv.Serve(listener)
 		// Serve always returns a non-nil error; ErrServerClosed is the
-		// expected outcome on shutdown and is filtered by serveErrCh
-		// consumers.
+		// expected outcome on shutdown and must not be logged as a failure.
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			select {
-			case m.serveErr <- err:
-			default:
-			}
+			logger.Error("metrics listener stopped unexpectedly", "error", err, "addr", addr)
 		}
 	}()
 	return m, nil
-}
-
-// serveErrCh exposes the channel that receives non-shutdown errors from the
-// HTTP listener so callers (typically the plugin) can log them. Returns nil
-// when no listener is active.
-func (m *metricsServer) serveErrCh() <-chan error {
-	if m == nil {
-		return nil
-	}
-	return m.serveErr
 }
 
 // observeMint records the outcome and duration of a MintX509CAAndSubscribe
