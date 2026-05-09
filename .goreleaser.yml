@@ -1,0 +1,70 @@
+version: 2
+project_name: horizon-spire-upstreamauthority-plugin
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: horizon-spire-upstreamauthority-plugin
+    main: ./cmd/horizon-spire-upstreamauthority-plugin
+    binary: horizon-spire-upstreamauthority-plugin
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .Commit }}
+      - -X main.date={{ .Date }}
+
+archives:
+  - id: default
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    format: tar.gz
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Tag }}-next"
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "Merge pull request"
+      - "Merge branch"
+  groups:
+    - title: Features
+      regexp: "^feat"
+      order: 0
+    - title: Bug fixes
+      regexp: "^fix"
+      order: 1
+    - title: Other changes
+      order: 99
+
+release:
+  github:
+    owner: evertrust
+    name: horizon-spire-upstreamauthority-plugin
+  prerelease: auto
+  draft: false
