@@ -414,6 +414,48 @@ password_auth { api_id = "id" api_key = "key" }
 			fatalSub:    "endpoint must include a host",
 		},
 		{
+			name: "valid metrics_addr",
+			hcl: baseHCL + `
+metrics_addr = "127.0.0.1:9090"
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, "127.0.0.1:9090", cfg.MetricsAddr)
+			},
+		},
+		{
+			name: "metrics_addr empty host is valid (binds all interfaces)",
+			hcl: baseHCL + `
+metrics_addr = ":9090"
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, ":9090", cfg.MetricsAddr)
+			},
+		},
+		{
+			name: "metrics_addr without port is fatal",
+			hcl: baseHCL + `
+metrics_addr = "127.0.0.1"
+`,
+			expectFatal: true,
+			fatalSub:    "metrics_addr",
+		},
+		{
+			name: "metrics_addr with non-numeric port is fatal",
+			hcl: baseHCL + `
+metrics_addr = "127.0.0.1:prometheus"
+`,
+			expectFatal: true,
+			fatalSub:    "metrics_addr",
+		},
+		{
+			name: "metrics_addr with out-of-range port is fatal",
+			hcl: baseHCL + `
+metrics_addr = "127.0.0.1:65536"
+`,
+			expectFatal: true,
+			fatalSub:    "metrics_addr",
+		},
+		{
 			name: "allow_insecure_endpoint with https warns",
 			hcl: `
 endpoint                = "https://horizon.example.com"

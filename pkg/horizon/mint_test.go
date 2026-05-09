@@ -95,7 +95,7 @@ func configurePluginWithFakeHorizon(t *testing.T, hclExtra string) (*Plugin, *te
 	p.hooks.readFile = func(string) ([]byte, error) { return nil, errors.New("no file") }
 	// Use the real horizon-go adapter so we exercise the production HTTP path
 	// against the FakeHorizon stub server.
-	p.hooks.newHorizonClient = newHorizonAPIClient
+	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
 
 	hcl := fmt.Sprintf(`
 endpoint                = %q
@@ -252,13 +252,13 @@ func TestRevokeOnRotateJwtPopUsesDedicatedClient(t *testing.T) {
 		jwtPopRevokeCalls  atomic.Int32
 		callsLock          sync.Mutex
 	)
-	p.hooks.newHorizonClient = func(cfg *horizon.Configuration) (Client, error) {
+	p.hooks.newHorizonClient = func(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error) {
 		callsLock.Lock()
 		defer callsLock.Unlock()
 		isPrimary := primaryEnrollCalls.Load() == 0 && primaryRevokeCalls.Load() == 0
 		// Heuristic: the first factory invocation is primary, the second is
 		// the dedicated JWT-PoP revocation client.
-		base, err := newHorizonAPIClient(cfg)
+		base, err := newHorizonAPIClientWithObservability(cfg, retry, metrics)
 		if err != nil {
 			return nil, err
 		}

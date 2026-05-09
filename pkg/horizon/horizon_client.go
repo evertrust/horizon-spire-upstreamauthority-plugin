@@ -97,12 +97,17 @@ type horizonAPIClient struct {
 	hc      *http.Client
 	baseURL string
 	headers map[string]string
+
+	// Optional resilience and observability: when nil, do() falls back to a
+	// no-retry, no-metrics behaviour so unit tests bypassing the plugin do
+	// not need to wire these up.
+	retry   *retryPolicy
+	metrics *metricsServer
 }
 
-// newHorizonAPIClient builds an adapter from a configured horizon-go/v2
-// Configuration. Returns an error when the configuration carries no server
-// URL or HTTP client.
-func newHorizonAPIClient(cfg *horizon.Configuration) (Client, error) {
+// newHorizonAPIClientWithObservability is the production constructor used by
+// Plugin.Configure. retry and metrics may be nil to disable each feature.
+func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error) {
 	if cfg == nil {
 		return nil, errors.New("horizon configuration is nil")
 	}
@@ -120,10 +125,19 @@ func newHorizonAPIClient(cfg *horizon.Configuration) (Client, error) {
 		hc:      cfg.HTTPClient,
 		baseURL: strings.TrimRight(cfg.Servers[0].URL, "/"),
 		headers: headers,
+		retry:   retry,
+		metrics: metrics,
 	}, nil
 }
 
 // SubmitEnroll submits an enroll request and fetches the trust chain.
+//
+// Retry semantics: the underlying do() retries transient HTTP failures
+// (5xx, 408, 429, network errors). If Horizon stored the certificate before
+// returning a transient failure, the retried submission produces a duplicate
+// enroll request. WebRA does not expose an idempotency token, so this is
+// at-least-once semantics. Operators that cannot tolerate ghost pending
+// requests should set max_retries = 0.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
 	body, err := json.Marshal(buildSubmitEnrollPayload(req))
 	if err != nil {
@@ -220,14 +234,37 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 }
 
 // do issues an HTTP request, applies default headers, returns the response
-// body, and converts non-2xx status codes into errors.
+// body, and converts non-2xx status codes into errors. When a retry policy is
+// configured, transient failures are retried with jittered backoff before the
+// error is returned.
 func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	var (
+		respBody []byte
+		runErr   error
+	)
+	op := func(ctx context.Context) error {
+		var err error
+		respBody, err = c.doOnce(ctx, method, path, body)
+		return err
+	}
+	if c.retry != nil {
+		runErr = c.retry.run(ctx, op)
+	} else {
+		runErr = op(ctx)
+	}
+	return respBody, runErr
+}
+
+// doOnce performs a single HTTP attempt without retries. The metrics layer is
+// updated regardless of retries so each individual attempt is counted.
+func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
+		c.observeRequest(path, "error")
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
@@ -237,27 +274,83 @@ func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []b
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
+	if rid := requestIDFromContext(ctx); rid != "" {
+		req.Header.Set(requestIDHeader, rid)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
+		c.observeRequest(path, "error")
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHorizonResponseBytes+1))
 	if readErr != nil {
+		c.observeRequest(path, "error")
 		return nil, fmt.Errorf("read response body: %w", readErr)
 	}
 	if int64(len(respBody)) > maxHorizonResponseBytes {
+		c.observeRequest(path, "oversize")
 		return nil, fmt.Errorf("horizon %s %s response exceeds %d bytes", method, path, maxHorizonResponseBytes)
 	}
+	c.observeRequest(path, statusLabel(resp.StatusCode))
 	if resp.StatusCode >= 400 {
 		// Surface a redacted error carrying the HTTP status code only. The
 		// raw body is discarded so a misformed config or upstream error
 		// message cannot echo field values back into SPIRE logs.
-		_ = respBody
 		return nil, &httpStatusError{method: method, path: path, code: resp.StatusCode}
 	}
 	return respBody, nil
+}
+
+// observeRequest is a nil-safe metrics increment helper.
+func (c *horizonAPIClient) observeRequest(path, status string) {
+	if c.metrics != nil {
+		c.metrics.observeHorizonRequest(path, status)
+	}
+}
+
+// statusLabel converts an HTTP status code into a coarse Prometheus label.
+// Cardinality is bounded to a handful of buckets so the metric series count
+// does not explode under attack.
+func statusLabel(code int) string {
+	switch {
+	case code >= 200 && code < 300:
+		return "2xx"
+	case code >= 300 && code < 400:
+		return "3xx"
+	case code >= 400 && code < 500:
+		return "4xx"
+	case code >= 500 && code < 600:
+		return "5xx"
+	default:
+		return "other"
+	}
+}
+
+// contextKey is the unexported type used for request-scoped values in this
+// package, following the std-lib convention.
+type contextKey int
+
+const (
+	contextKeyRequestID contextKey = iota
+)
+
+// withRequestID returns a context that carries the supplied correlation ID.
+// Adapter callers retrieve it via requestIDFromContext to set the
+// X-Request-Id header on outbound HTTP requests.
+func withRequestID(parent context.Context, id string) context.Context {
+	if id == "" {
+		return parent
+	}
+	return context.WithValue(parent, contextKeyRequestID, id)
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(contextKeyRequestID).(string); ok {
+		return v
+	}
+	return ""
 }
 
 // buildSubmitEnrollPayload converts the internal EnrollRequest into the JSON
