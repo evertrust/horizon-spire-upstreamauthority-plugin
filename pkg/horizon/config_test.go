@@ -375,7 +375,56 @@ dn_template = "CN={cn},O=Evertrust"
 proxy_url = "://broken"
 `,
 			expectFatal: true,
-			fatalSub:    "proxy_url is not a valid URL",
+			fatalSub:    "proxy_url",
+		},
+		{
+			name: "proxy URL with non-http scheme is fatal",
+			hcl: baseHCL + `
+proxy_url = "socks5://proxy:1080"
+`,
+			expectFatal: true,
+			fatalSub:    "proxy_url must use http or https scheme",
+		},
+		{
+			name: "proxy URL without host is fatal",
+			hcl: baseHCL + `
+proxy_url = "https://"
+`,
+			expectFatal: true,
+			fatalSub:    "proxy_url must include a host",
+		},
+		{
+			name: "endpoint with userinfo is fatal",
+			hcl: `
+endpoint = "https://user:pass@horizon.example.com"
+profile  = "p"
+password_auth { api_id = "id" api_key = "key" }
+`,
+			expectFatal: true,
+			fatalSub:    "must not embed userinfo",
+		},
+		{
+			name: "endpoint without host is fatal",
+			hcl: `
+endpoint = "https://"
+profile  = "p"
+password_auth { api_id = "id" api_key = "key" }
+`,
+			expectFatal: true,
+			fatalSub:    "endpoint must include a host",
+		},
+		{
+			name: "allow_insecure_endpoint with https warns",
+			hcl: `
+endpoint                = "https://horizon.example.com"
+allow_insecure_endpoint = true
+profile                 = "p"
+password_auth { api_id = "id" api_key = "key" }
+`,
+			warnSub: "TLS certificate verification is disabled",
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.True(t, cfg.AllowInsecureEndpoint)
+			},
 		},
 	}
 

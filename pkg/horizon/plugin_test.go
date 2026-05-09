@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,11 +193,64 @@ func TestValidateReportsDiagnostics(t *testing.T) {
 
 	hasError := false
 	for _, n := range resp.Notes {
-		if len(n) >= 6 && n[:6] == "error:" {
+		if strings.HasPrefix(n, "error:") {
 			hasError = true
 		}
 	}
 	require.True(t, hasError, "Validate must surface fatal diagnostics with an error: prefix; got %v", resp.Notes)
+}
+
+func TestConfigureFactoryErrorReturnsInternal(t *testing.T) {
+	t.Parallel()
+
+	p := New()
+	p.SetLogger(hclog.NewNullLogger())
+	p.hooks.getEnv = func(string) string { return "" }
+	p.hooks.readFile = func(string) ([]byte, error) { return nil, errors.New("not used") }
+	p.hooks.newHorizonClient = func(*horizon.Configuration) (Client, error) {
+		return nil, errors.New("synthetic factory failure")
+	}
+
+	hcl := `
+endpoint = "https://horizon.example.com"
+profile  = "spire-intermediate-ca"
+password_auth {
+  api_id  = "id"
+  api_key = "key"
+}
+`
+	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
+	require.Error(t, err)
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.Internal, st.Code())
+}
+
+func TestConfigureWarningPathExercised(t *testing.T) {
+	t.Parallel()
+
+	files := map[string][]byte{}
+	p, _ := newPluginWithFakes(t, files)
+
+	// revocation_reason without revoke_previous_on_rotate triggers a warning;
+	// this exercises emitWarnings under a non-nil logger.
+	hcl := `
+endpoint = "https://horizon.example.com"
+profile  = "spire-intermediate-ca"
+password_auth {
+  api_id  = "id"
+  api_key = "key"
+}
+revocation_reason = "SUPERSEDED"
+`
+	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
+	require.NoError(t, err)
+}
+
+func TestDiagnosticString(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "error: boom", Diagnostic{Message: "boom", Fatal: true}.String())
+	require.Equal(t, "warning: heads up", Diagnostic{Message: "heads up", Fatal: false}.String())
 }
 
 func TestUnimplementedRPCsReturnUnimplemented(t *testing.T) {

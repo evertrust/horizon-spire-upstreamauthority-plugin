@@ -33,27 +33,27 @@ const (
 // rawConfig mirrors the HCL plugin_data block. Fields are decoded from HCL
 // before being normalised into a Config.
 type rawConfig struct {
-	Endpoint              string            `hcl:"endpoint"`
-	AllowInsecureEndpoint bool              `hcl:"allow_insecure_endpoint"`
-	PasswordAuth          *rawPasswordAuth  `hcl:"password_auth"`
-	CertAuth              *rawCertAuth      `hcl:"cert_auth"`
-	CABundlePath          string            `hcl:"ca_bundle_path"`
-	ProxyURL              string            `hcl:"proxy_url"`
-	Profile               string            `hcl:"profile"`
-	Owner                 string            `hcl:"owner"`
-	Team                  string            `hcl:"team"`
-	ContactEmail          string            `hcl:"contact_email"`
-	DNStrategy            string            `hcl:"dn_strategy"`
-	DNTemplate            string            `hcl:"dn_template"`
-	Labels                map[string]string `hcl:"labels"`
-	AllowedTrustDomains   []string          `hcl:"allowed_trust_domains"`
-	RevokePreviousRotate  bool              `hcl:"revoke_previous_on_rotate"`
-	RevocationReason      string            `hcl:"revocation_reason"`
-	RevocationAuthMode    string            `hcl:"revocation_auth_mode"`
-	RevocationJwtAuth     *rawJwtAuth       `hcl:"revocation_jwt_auth"`
-	Timeout               string            `hcl:"timeout"`
-	MaxRetries            *int              `hcl:"max_retries"`
-	RetryBackoff          string            `hcl:"retry_backoff"`
+	Endpoint               string            `hcl:"endpoint"`
+	AllowInsecureEndpoint  bool              `hcl:"allow_insecure_endpoint"`
+	PasswordAuth           *rawPasswordAuth  `hcl:"password_auth"`
+	CertAuth               *rawCertAuth      `hcl:"cert_auth"`
+	CABundlePath           string            `hcl:"ca_bundle_path"`
+	ProxyURL               string            `hcl:"proxy_url"`
+	Profile                string            `hcl:"profile"`
+	Owner                  string            `hcl:"owner"`
+	Team                   string            `hcl:"team"`
+	ContactEmail           string            `hcl:"contact_email"`
+	DNStrategy             string            `hcl:"dn_strategy"`
+	DNTemplate             string            `hcl:"dn_template"`
+	Labels                 map[string]string `hcl:"labels"`
+	AllowedTrustDomains    []string          `hcl:"allowed_trust_domains"`
+	RevokePreviousOnRotate bool              `hcl:"revoke_previous_on_rotate"`
+	RevocationReason       string            `hcl:"revocation_reason"`
+	RevocationAuthMode     string            `hcl:"revocation_auth_mode"`
+	RevocationJwtAuth      *rawJwtAuth       `hcl:"revocation_jwt_auth"`
+	Timeout                string            `hcl:"timeout"`
+	MaxRetries             *int              `hcl:"max_retries"`
+	RetryBackoff           string            `hcl:"retry_backoff"`
 }
 
 type rawPasswordAuth struct {
@@ -174,7 +174,7 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		DNTemplate:             raw.DNTemplate,
 		Labels:                 raw.Labels,
 		AllowedTrustDomains:    raw.AllowedTrustDomains,
-		RevokePreviousOnRotate: raw.RevokePreviousRotate,
+		RevokePreviousOnRotate: raw.RevokePreviousOnRotate,
 		RevocationReason:       strings.ToUpper(strings.TrimSpace(raw.RevocationReason)),
 		RevocationAuthMode:     strings.TrimSpace(raw.RevocationAuthMode),
 	}
@@ -184,15 +184,25 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		addFatal("endpoint is required")
 	} else {
 		u, err := url.Parse(cfg.Endpoint)
-		if err != nil {
+		switch {
+		case err != nil:
 			addFatal("endpoint is not a valid URL: %v", err)
-		} else if u.Scheme != "https" {
-			if cfg.AllowInsecureEndpoint {
-				addWarn("endpoint scheme is %q; TLS verification disabled by allow_insecure_endpoint", u.Scheme)
-			} else {
-				addFatal("endpoint must use https (or set allow_insecure_endpoint = true)")
-			}
+		case u.Host == "":
+			addFatal("endpoint must include a host")
+		case u.User != nil:
+			addFatal("endpoint must not embed userinfo (use password_auth instead)")
+		case u.Scheme != "https" && !cfg.AllowInsecureEndpoint:
+			addFatal("endpoint must use https (or set allow_insecure_endpoint = true)")
+		case u.Scheme != "https" && cfg.AllowInsecureEndpoint:
+			addWarn("endpoint scheme is %q; TLS verification disabled by allow_insecure_endpoint", u.Scheme)
 		}
+	}
+
+	// allow_insecure_endpoint always warrants a warning, regardless of endpoint
+	// scheme. With an https endpoint the flag still flips InsecureSkipVerify on
+	// the HTTP transport, so operators must see the diagnostic.
+	if cfg.AllowInsecureEndpoint {
+		addWarn("allow_insecure_endpoint = true: TLS certificate verification is disabled for all Horizon traffic")
 	}
 
 	// primary auth: exactly one of password_auth or cert_auth
@@ -314,8 +324,14 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 
 	// proxy URL
 	if cfg.ProxyURL != "" {
-		if _, err := url.Parse(cfg.ProxyURL); err != nil {
+		u, err := url.Parse(cfg.ProxyURL)
+		switch {
+		case err != nil:
 			addFatal("proxy_url is not a valid URL: %v", err)
+		case u.Scheme != "http" && u.Scheme != "https":
+			addFatal("proxy_url must use http or https scheme (got %q)", u.Scheme)
+		case u.Host == "":
+			addFatal("proxy_url must include a host")
 		}
 	}
 

@@ -24,14 +24,12 @@ type Plugin struct {
 	upstreamauthorityv1.UnimplementedUpstreamAuthorityServer
 	configv1.UnimplementedConfigServer
 
-	mtx       sync.RWMutex
-	logger    hclog.Logger
-	version   string
-	config    *Config
-	primary   Client
-	revoke    Client
-	primaryHC *horizon.Configuration
-	revokeHC  *horizon.Configuration
+	mtx     sync.RWMutex
+	logger  hclog.Logger
+	version string
+	config  *Config
+	primary Client
+	revoke  Client
 
 	hooks struct {
 		getEnv           func(string) string
@@ -105,8 +103,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.config = cfg
 	p.primary = primaryClient
 	p.revoke = revokeClient
-	p.primaryHC = primaryHC
-	p.revokeHC = revokeHC
 	p.mtx.Unlock()
 
 	if l := p.snapshotLogger(); l != nil {

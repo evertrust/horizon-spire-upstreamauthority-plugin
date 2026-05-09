@@ -48,8 +48,9 @@ func buildPrimaryAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuratio
 // that the caller should reuse the primary configuration; in jwt_pop mode it
 // returns a separate configuration carrying the JWT-PoP credentials.
 //
-// The actual JWT-PoP HTTP signing layer is wired by the issue that lights up
-// revocation; here we only validate the credentials are loadable.
+// The actual JWT-PoP HTTP signing wrapper is wired by the issue that lights
+// up revocation; the loaded certificate is attached to the returned
+// configuration so the signer can read it from a single place.
 func buildRevocationAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuration, error) {
 	if !cfg.RevokePreviousOnRotate {
 		return nil, nil
@@ -64,24 +65,41 @@ func buildRevocationAuth(cfg *Config, readFile readFileFunc) (*horizon.Configura
 		return nil, errors.New("revocation_jwt_auth is required for jwt_pop mode")
 	}
 
-	if _, err := loadKeyPair(cfg.RevocationJwtAuth.ClientCertPath, cfg.RevocationJwtAuth.ClientKeyPath, readFile); err != nil {
+	tlsCert, err := loadKeyPair(cfg.RevocationJwtAuth.ClientCertPath, cfg.RevocationJwtAuth.ClientKeyPath, readFile)
+	if err != nil {
 		return nil, fmt.Errorf("revocation_jwt_auth: %w", err)
 	}
 
-	return newHorizonConfiguration(cfg, readFile)
+	hcfg, err := newHorizonConfiguration(cfg, readFile)
+	if err != nil {
+		return nil, err
+	}
+	// Attach the loaded JWT-PoP cert so the revocation HTTP signer added in a
+	// follow-up issue can pick it up from the configuration; without this the
+	// loaded credential would be silently discarded.
+	hcfg.GetTlsConfig().Certificates = []tls.Certificate{tlsCert}
+	return hcfg, nil
 }
 
 // newHorizonConfiguration creates a base horizon-go Configuration and applies
 // the transport-level settings (CA bundle, proxy) shared across primary and
 // revocation channels.
 func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Configuration, error) {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	// Pin ServerName explicitly from the configured endpoint so TLS verification
+	// uses the operator-declared host rather than relying on per-request URL
+	// extraction; this makes hostname mismatches surface as a clear error.
+	if u, err := url.Parse(cfg.Endpoint); err == nil && u.Hostname() != "" {
+		tlsCfg.ServerName = u.Hostname()
+	}
+
 	hcfg := horizon.NewConfiguration()
 	// horizon.NewConfiguration defaults HTTPClient to http.DefaultClient, which
 	// would alias transport state across plugin instances and cause data races
 	// in concurrent tests. Give each configuration its own client and transport.
 	hcfg.HTTPClient = &http.Client{
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSClientConfig: tlsCfg,
 		},
 	}
 	hcfg.Servers = horizon.ServerConfigurations{
