@@ -367,7 +367,7 @@ dn_template = "CN={cn},O=Evertrust"
 			name:        "garbage HCL is fatal",
 			hcl:         `this is not valid hcl {{`,
 			expectFatal: true,
-			fatalSub:    "failed to decode plugin configuration",
+			fatalSub:    "failed to decode plugin_data HCL block",
 		},
 		{
 			name: "invalid proxy URL is fatal",

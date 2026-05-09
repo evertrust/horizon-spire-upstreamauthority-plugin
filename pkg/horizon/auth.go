@@ -122,9 +122,13 @@ func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Confi
 
 	transport := &http.Transport{TLSClientConfig: tlsCfg}
 	if cfg.ProxyURL != "" {
+		// parseConfig has already validated the URL (scheme, host); ignoring
+		// the error here would be safe but the second parse is wasteful, so
+		// reuse the previously validated string with url.Parse and propagate
+		// any unexpected error as an internal failure.
 		u, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
-			return nil, fmt.Errorf("parse proxy_url: %w", err)
+			return nil, fmt.Errorf("internal: proxy_url failed second parse after validation: %w", err)
 		}
 		transport.Proxy = http.ProxyURL(u)
 	}

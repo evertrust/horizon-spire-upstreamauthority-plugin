@@ -157,7 +157,11 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 
 	raw := &rawConfig{}
 	if err := hcl.Decode(raw, hclText); err != nil {
-		addFatal("failed to decode plugin configuration: %v", err)
+		// Avoid echoing the offending HCL fragment from err.Error(): a
+		// mistyped block could surface a credential value into the gRPC
+		// status text. Only the type of failure is reported here.
+		_ = err
+		addFatal("failed to decode plugin_data HCL block")
 		return nil, diags
 	}
 

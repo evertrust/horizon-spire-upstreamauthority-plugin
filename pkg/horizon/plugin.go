@@ -182,7 +182,9 @@ func firstFatalErrorString(diags []Diagnostic) string {
 	if err := firstFatalError(diags); err != nil {
 		return err.Error()
 	}
-	return "unknown error"
+	// parseConfig only returns a nil *Config when at least one fatal
+	// diagnostic is present, so this fallback is defensive only.
+	return "configuration failed without diagnostics"
 }
 
 func primaryAuthLabel(cfg *Config) string {

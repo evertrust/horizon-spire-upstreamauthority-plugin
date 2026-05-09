@@ -11,7 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -24,7 +24,7 @@ type fakeFS map[string][]byte
 func (f fakeFS) read(path string) ([]byte, error) {
 	b, ok := f[path]
 	if !ok {
-		return nil, errors.New("file not found: " + path)
+		return nil, fmt.Errorf("file not found: %s", path)
 	}
 	return append([]byte(nil), b...), nil
 }
