@@ -4,15 +4,18 @@
 package horizon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 
 	horizon "github.com/evertrust/horizon-go/v2"
 )
-
-// errNotImplemented is returned by client methods that are stubbed at this
-// stage. Mint and revoke flows are wired in subsequent issues.
-var errNotImplemented = errors.New("horizon client method not implemented in this build")
 
 // EnrollRequest is the plugin-internal request shape for issuing a SPIRE
 // intermediate CA through Horizon WebRA. It is intentionally decoupled from
@@ -42,6 +45,7 @@ type EnrollResult struct {
 	CertificateID  string
 	CertificatePEM string
 	ChainPEM       []string
+	Status         string // approved, pending, denied, ...
 }
 
 // RevokeRequest carries the inputs for a WebRA revoke submission.
@@ -54,12 +58,13 @@ type RevokeRequest struct {
 // Client is the surface the plugin uses to talk to Horizon. It is small on
 // purpose: fakes used in unit tests only need to satisfy these three methods.
 type Client interface {
-	// SubmitEnroll synchronously submits a WebRA enroll request and returns
-	// the issued certificate plus its chain.
+	// SubmitEnroll submits a WebRA enroll request and returns the issued
+	// certificate plus its chain. The chain is fetched from
+	// /api/v1/rfc5280/tc using the leaf PEM.
 	SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error)
 
-	// GetRequest fetches a Horizon request by ID. Used to drive polling when
-	// Horizon returns an asynchronous status.
+	// GetRequest fetches a Horizon request by ID. Used to surface async
+	// states.
 	GetRequest(ctx context.Context, id string) (*EnrollResult, error)
 
 	// SubmitRevoke submits a WebRA revoke request for a previously issued
@@ -68,30 +73,243 @@ type Client interface {
 }
 
 // horizonAPIClient is the adapter implementing Client on top of the
-// horizon-go/v2 generated API client. The mint and revoke methods are wired
-// in subsequent issues; the type is materialised here so the plugin lifecycle
-// can hold a non-nil client after Configure.
+// horizon-go/v2 generated configuration. We only need the configured HTTP
+// client and base URL plus the default headers, so we issue raw requests
+// rather than depending on the OpenAPI-generated request wrappers.
 type horizonAPIClient struct {
-	api *horizon.APIClient
+	hc      *http.Client
+	baseURL string
+	headers map[string]string
 }
 
-// newHorizonAPIClient builds a horizonAPIClient from a configured
-// horizon-go/v2 Configuration.
+// newHorizonAPIClient builds an adapter from a configured horizon-go/v2
+// Configuration. Returns an error when the configuration carries no server
+// URL or HTTP client.
 func newHorizonAPIClient(cfg *horizon.Configuration) (Client, error) {
 	if cfg == nil {
 		return nil, errors.New("horizon configuration is nil")
 	}
-	return &horizonAPIClient{api: horizon.NewAPIClient(cfg)}, nil
+	if cfg.HTTPClient == nil {
+		return nil, errors.New("horizon configuration has no HTTPClient")
+	}
+	if len(cfg.Servers) == 0 {
+		return nil, errors.New("horizon configuration has no server URL")
+	}
+	headers := make(map[string]string, len(cfg.DefaultHeader))
+	for k, v := range cfg.DefaultHeader {
+		headers[k] = v
+	}
+	return &horizonAPIClient{
+		hc:      cfg.HTTPClient,
+		baseURL: strings.TrimRight(cfg.Servers[0].URL, "/"),
+		headers: headers,
+	}, nil
 }
 
-func (c *horizonAPIClient) SubmitEnroll(_ context.Context, _ EnrollRequest) (*EnrollResult, error) {
-	return nil, errNotImplemented
+// SubmitEnroll submits an enroll request and fetches the trust chain.
+func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
+	body, err := json.Marshal(buildSubmitEnrollPayload(req))
+	if err != nil {
+		return nil, fmt.Errorf("marshal enroll request: %w", err)
+	}
+
+	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/requests/submit", body)
+	if err != nil {
+		return nil, fmt.Errorf("submit enroll: %w", err)
+	}
+
+	parsed, err := decodeEnrollResponse(respBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	if parsed.Status == "approved" || parsed.Status == "completed" {
+		chain, err := c.fetchChain(ctx, parsed.CertificatePEM)
+		if err != nil {
+			return nil, fmt.Errorf("fetch trust chain: %w", err)
+		}
+		parsed.ChainPEM = chain
+	}
+	return parsed, nil
 }
 
-func (c *horizonAPIClient) GetRequest(_ context.Context, _ string) (*EnrollResult, error) {
-	return nil, errNotImplemented
+// GetRequest fetches a request by its Horizon ID and returns the same
+// EnrollResult shape used by SubmitEnroll.
+func (c *horizonAPIClient) GetRequest(ctx context.Context, id string) (*EnrollResult, error) {
+	if id == "" {
+		return nil, errors.New("request id is empty")
+	}
+	respBytes, err := c.do(ctx, http.MethodGet, "/api/v1/requests/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, fmt.Errorf("get request: %w", err)
+	}
+	return decodeEnrollResponse(respBytes)
 }
 
-func (c *horizonAPIClient) SubmitRevoke(_ context.Context, _ RevokeRequest) error {
-	return errNotImplemented
+// SubmitRevoke submits a WebRA revoke request for the certificate identified
+// in req. A non-2xx HTTP status from Horizon is returned as an error so the
+// caller can decide whether to ignore or surface it.
+func (c *horizonAPIClient) SubmitRevoke(ctx context.Context, req RevokeRequest) error {
+	if req.CertificateID == "" && req.CertificatePEM == "" {
+		return errors.New("revoke request must carry a certificate ID or PEM")
+	}
+	payload := map[string]any{
+		"module":   "webra",
+		"workflow": "revoke",
+		"template": map[string]any{
+			"revocationReason": req.Reason,
+		},
+	}
+	if req.CertificateID != "" {
+		payload["certificateId"] = req.CertificateID
+	}
+	if req.CertificatePEM != "" {
+		payload["certificatePem"] = req.CertificatePEM
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal revoke request: %w", err)
+	}
+	if _, err := c.do(ctx, http.MethodPost, "/api/v1/requests/submit", body); err != nil {
+		return fmt.Errorf("submit revoke: %w", err)
+	}
+	return nil
+}
+
+func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]string, error) {
+	if leafPEM == "" {
+		return nil, errors.New("empty leaf PEM")
+	}
+	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/rfc5280/tc", []byte(fmt.Sprintf(`%q`, leafPEM)))
+	if err != nil {
+		// Some Horizon deployments only accept the path-parameter form;
+		// retry once with the URL-escaped PEM in the path before giving up.
+		alt, altErr := c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+url.PathEscape(leafPEM), nil)
+		if altErr != nil {
+			return nil, err
+		}
+		respBytes = alt
+	}
+	return decodeChainResponse(respBytes)
+}
+
+// do issues an HTTP request, applies default headers, returns the response
+// body, and converts non-2xx status codes into errors.
+func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		return nil, fmt.Errorf("read response body: %w", readErr)
+	}
+	if resp.StatusCode >= 400 {
+		// Surface a redacted error: we deliberately do not include the body to
+		// avoid leaking field values from a misformed config back into SPIRE
+		// logs. Operators see the HTTP status and the path; full body details
+		// are available in the Horizon server logs.
+		_ = respBody
+		return nil, fmt.Errorf("horizon %s %s returned HTTP %d", method, path, resp.StatusCode)
+	}
+	return respBody, nil
+}
+
+// buildSubmitEnrollPayload converts the internal EnrollRequest into the JSON
+// shape Horizon's /requests/submit expects for a WebRA enroll workflow.
+func buildSubmitEnrollPayload(req EnrollRequest) map[string]any {
+	template := map[string]any{
+		"csr": req.CSRPEM,
+	}
+	if len(req.Subject) > 0 {
+		subject := make([]map[string]any, 0, len(req.Subject))
+		for _, s := range req.Subject {
+			subject = append(subject, map[string]any{
+				"element": s.Element,
+				"type":    s.Type,
+				"value":   s.Value,
+			})
+		}
+		template["subject"] = subject
+	}
+	if req.Owner != "" {
+		template["owner"] = map[string]any{"value": req.Owner}
+	}
+	if req.Team != "" {
+		template["team"] = map[string]any{"value": req.Team}
+	}
+	if req.ContactEmail != "" {
+		template["contactEmail"] = map[string]any{"value": req.ContactEmail}
+	}
+	if len(req.Labels) > 0 {
+		labels := make([]map[string]any, 0, len(req.Labels))
+		for k, v := range req.Labels {
+			labels = append(labels, map[string]any{"label": k, "value": v})
+		}
+		template["labels"] = labels
+	}
+
+	return map[string]any{
+		"module":   "webra",
+		"workflow": "enroll",
+		"profile":  req.Profile,
+		"template": template,
+	}
+}
+
+// decodeEnrollResponse parses the small subset of Horizon's request response
+// the plugin cares about (id, status, certificate PEM, certificate id).
+func decodeEnrollResponse(body []byte) (*EnrollResult, error) {
+	var raw struct {
+		ID          string `json:"_id"`
+		Status      string `json:"status"`
+		Certificate *struct {
+			ID          string `json:"_id"`
+			Certificate string `json:"certificate"`
+		} `json:"certificate"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("decode enroll response: %w", err)
+	}
+	res := &EnrollResult{Status: raw.Status}
+	if raw.Certificate != nil {
+		res.CertificateID = raw.Certificate.ID
+		res.CertificatePEM = raw.Certificate.Certificate
+	}
+	return res, nil
+}
+
+// decodeChainResponse extracts the chain PEMs returned by /rfc5280/tc.
+// Horizon's response is an array of objects each with a `pem` field.
+func decodeChainResponse(body []byte) ([]string, error) {
+	var entries []struct {
+		PEM string `json:"pem"`
+	}
+	if err := json.Unmarshal(body, &entries); err != nil {
+		return nil, fmt.Errorf("decode chain response: %w", err)
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.PEM != "" {
+			out = append(out, e.PEM)
+		}
+	}
+	return out, nil
 }

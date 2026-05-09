@@ -7,6 +7,7 @@ package horizon
 
 import (
 	"context"
+	"crypto/x509"
 	"os"
 	"sync"
 
@@ -24,12 +25,13 @@ type Plugin struct {
 	upstreamauthorityv1.UnimplementedUpstreamAuthorityServer
 	configv1.UnimplementedConfigServer
 
-	mtx     sync.RWMutex
-	logger  hclog.Logger
-	version string
-	config  *Config
-	primary Client
-	revoke  Client
+	mtx            sync.RWMutex
+	logger         hclog.Logger
+	version        string
+	config         *Config
+	primary        Client
+	revoke         Client
+	previousCertID string
 
 	hooks struct {
 		getEnv           func(string) string
@@ -139,10 +141,165 @@ func (p *Plugin) Validate(_ context.Context, req *configv1.ValidateRequest) (*co
 	}, nil
 }
 
-// MintX509CAAndSubscribe is implemented in a subsequent issue. Until then, the
-// stream returns FailedPrecondition so SPIRE surfaces a clear error.
-func (p *Plugin) MintX509CAAndSubscribe(_ *upstreamauthorityv1.MintX509CARequest, _ upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
-	return status.Error(codes.Unimplemented, "MintX509CAAndSubscribe is not yet implemented in this build")
+// MintX509CAAndSubscribe issues a fresh X.509 intermediate CA for SPIRE by
+// submitting the supplied CSR to Horizon's WebRA enroll workflow. Behaviour:
+//
+//  1. Validate CSR (parse + signature + optional trust domain allowlist).
+//  2. Build the WebRA enroll payload from the validated config.
+//  3. Submit through the primary Horizon client.
+//  4. Decode the leaf and the trust chain; split into [leaf+intermediates]
+//     and [root].
+//  5. Send a single MintX509CAResponse on the stream.
+//  6. If revoke_previous_on_rotate is enabled and a prior cert ID was
+//     recorded, fire a best-effort revoke against it.
+//  7. Hold the stream open until SPIRE cancels the request context.
+func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CARequest, stream upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
+	cfg, primary, revoke, version := p.snapshotState()
+	if cfg == nil || primary == nil {
+		return status.Error(codes.FailedPrecondition, "plugin is not configured")
+	}
+
+	csr, err := x509.ParseCertificateRequest(req.GetCsr())
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "parse CSR: %v", err)
+	}
+	trustDomain, err := validateCSR(csr, cfg.AllowedTrustDomains)
+	if err != nil {
+		// trustDomainAllowed failure surfaces as PermissionDenied; signature
+		// failures and other validation issues surface as InvalidArgument.
+		if isTrustDomainViolation(err) {
+			return status.Errorf(codes.PermissionDenied, "%v", err)
+		}
+		return status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+
+	csrPEM := pemFromCSRBytes(req.GetCsr())
+	enroll, err := buildEnrollRequest(cfg, csr, csrPEM, version)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
+	}
+
+	ctx := stream.Context()
+	logger := p.snapshotLogger().Named("MintX509CA").With("trust_domain", trustDomain)
+
+	result, err := primary.SubmitEnroll(ctx, enroll)
+	if err != nil {
+		logger.Error("Horizon enroll submit failed", "error", err)
+		return status.Errorf(codes.Internal, "submit enroll: %v", err)
+	}
+
+	switch result.Status {
+	case "approved", "completed":
+		// proceed
+	case "pending":
+		return status.Error(codes.FailedPrecondition,
+			"Horizon profile returned status=pending; configure the profile to auto-approve SPIRE enrollment requests")
+	case "denied":
+		return status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
+	default:
+		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
+	}
+
+	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM)
+	if err != nil {
+		return status.Errorf(codes.Internal, "decode chain: %v", err)
+	}
+	logger.Info("Horizon issued SPIRE intermediate",
+		"cert_id", result.CertificateID,
+		"leaf_dn", leaf.Subject.String(),
+		"chain_len", len(caChain),
+	)
+
+	resp := &upstreamauthorityv1.MintX509CAResponse{
+		X509CaChain:       toPluginCerts(caChain),
+		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
+	}
+	if err := stream.Send(resp); err != nil {
+		return status.Errorf(codes.Internal, "stream send: %v", err)
+	}
+
+	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
+
+	// Hold the stream open until SPIRE cancels. SPIRE expects the
+	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
+	// since Horizon does not push events, we wait until the request context
+	// is cancelled and return without sending further messages.
+	<-ctx.Done()
+	return nil
+}
+
+// isTrustDomainViolation distinguishes the trust-domain allowlist failure
+// produced by validateCSR from other validation failures.
+func isTrustDomainViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	return contains(err.Error(), "allowed_trust_domains")
+}
+
+// contains is a tiny strings.Contains alias kept here so plugin.go does not
+// need to import the package solely for one helper.
+func contains(haystack, needle string) bool {
+	return haystack != "" && needle != "" && stringIndex(haystack, needle) >= 0
+}
+
+func stringIndex(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+// handleRevokeOnRotate fires a best-effort revoke against the previously
+// minted certificate ID when the operator opted in. Failure is logged but
+// never propagated to SPIRE.
+func (p *Plugin) handleRevokeOnRotate(ctx context.Context, cfg *Config, revoke Client, newCertID string, logger hclog.Logger) {
+	if !cfg.RevokePreviousOnRotate {
+		p.setPreviousCertID(newCertID)
+		return
+	}
+	previous := p.swapPreviousCertID(newCertID)
+	if previous == "" || revoke == nil {
+		return
+	}
+	err := revoke.SubmitRevoke(ctx, RevokeRequest{
+		CertificateID: previous,
+		Reason:        cfg.RevocationReason,
+	})
+	if err != nil {
+		if logger != nil {
+			logger.Warn("revoke-on-rotate failed; continuing", "previous_cert_id", previous, "error", err)
+		}
+		return
+	}
+	if logger != nil {
+		logger.Info("revoked previous SPIRE intermediate",
+			"previous_cert_id", previous,
+			"reason", cfg.RevocationReason,
+		)
+	}
+}
+
+func (p *Plugin) snapshotState() (*Config, Client, Client, string) {
+	p.mtx.RLock()
+	defer p.mtx.RUnlock()
+	return p.config, p.primary, p.revoke, p.version
+}
+
+func (p *Plugin) setPreviousCertID(id string) {
+	p.mtx.Lock()
+	p.previousCertID = id
+	p.mtx.Unlock()
+}
+
+func (p *Plugin) swapPreviousCertID(newID string) string {
+	p.mtx.Lock()
+	defer p.mtx.Unlock()
+	prev := p.previousCertID
+	p.previousCertID = newID
+	return prev
 }
 
 // PublishJWTKeyAndSubscribe is intentionally not supported; SPIRE JWT signing
