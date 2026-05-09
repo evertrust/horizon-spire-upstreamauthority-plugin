@@ -85,7 +85,7 @@ For the full configuration surface, see [usage.md](usage.md).
 ## Permissions
 
 - The plugin binary must be readable and executable by the SPIRE Server process owner.
-- Sensitive files (client cert, client key, CA bundle, JWT-PoP cert/key) must be readable by the same owner. Permissions of `0400` for keys and `0444` for certificates are recommended.
+- Sensitive files (client cert, client key, CA bundle) must be readable by the same owner. Permissions of `0400` for keys and `0444` for certificates are recommended.
 - The plugin only ever calls Horizon and exposes no inbound network surface other than the SPIRE plugin pipe.
 
 ## Updating

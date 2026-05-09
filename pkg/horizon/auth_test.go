@@ -100,10 +100,6 @@ func TestBuildPrimaryAuth(t *testing.T) {
 		tlsCfg := hcfg.GetTlsConfig()
 		require.Equal(t, uint16(tls.VersionTLS12), tlsCfg.MinVersion)
 		require.Equal(t, "horizon.example.com", tlsCfg.ServerName)
-
-		rev, err := buildRevocationAuth(cfg, fs.read)
-		require.NoError(t, err)
-		require.Nil(t, rev, "revocation client should reuse primary when revoke_previous_on_rotate is false")
 	})
 
 	t.Run("mTLS primary, no revocation", func(t *testing.T) {
@@ -123,66 +119,16 @@ func TestBuildPrimaryAuth(t *testing.T) {
 		require.NotNil(t, hcfg.GetTlsConfig().RootCAs)
 	})
 
-	t.Run("password primary plus primary-mode revocation", func(t *testing.T) {
+	t.Run("password primary with revoke-on-rotate", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{
 			Endpoint:               "https://horizon.example.com",
 			PasswordAuth:           &PasswordAuthConfig{APIID: "id", APIKey: "key"},
 			RevokePreviousOnRotate: true,
-			RevocationAuthMode:     revocationAuthModePrimary,
 			RevocationReason:       "SUPERSEDED",
 		}
 		_, err := buildPrimaryAuth(cfg, fs.read)
 		require.NoError(t, err)
-
-		rev, err := buildRevocationAuth(cfg, fs.read)
-		require.NoError(t, err)
-		require.Nil(t, rev, "primary-mode revocation must reuse primary configuration")
-	})
-
-	t.Run("password primary plus jwt_pop revocation", func(t *testing.T) {
-		t.Parallel()
-		cfg := &Config{
-			Endpoint:               "https://horizon.example.com",
-			PasswordAuth:           &PasswordAuthConfig{APIID: "id", APIKey: "key"},
-			RevokePreviousOnRotate: true,
-			RevocationAuthMode:     revocationAuthModeJwtPop,
-			RevocationReason:       "SUPERSEDED",
-			RevocationJwtAuth: &JwtAuthConfig{
-				ClientCertPath: "/etc/h/client.crt",
-				ClientKeyPath:  "/etc/h/client.key",
-			},
-		}
-		_, err := buildPrimaryAuth(cfg, fs.read)
-		require.NoError(t, err)
-
-		rev, err := buildRevocationAuth(cfg, fs.read)
-		require.NoError(t, err)
-		require.NotNil(t, rev, "jwt_pop revocation must build a separate configuration")
-	})
-
-	t.Run("mTLS primary plus jwt_pop revocation", func(t *testing.T) {
-		t.Parallel()
-		cfg := &Config{
-			Endpoint: "https://horizon.example.com",
-			CertAuth: &CertAuthConfig{
-				ClientCertPath: "/etc/h/client.crt",
-				ClientKeyPath:  "/etc/h/client.key",
-			},
-			RevokePreviousOnRotate: true,
-			RevocationAuthMode:     revocationAuthModeJwtPop,
-			RevocationReason:       "SUPERSEDED",
-			RevocationJwtAuth: &JwtAuthConfig{
-				ClientCertPath: "/etc/h/client.crt",
-				ClientKeyPath:  "/etc/h/client.key",
-			},
-		}
-		_, err := buildPrimaryAuth(cfg, fs.read)
-		require.NoError(t, err)
-
-		rev, err := buildRevocationAuth(cfg, fs.read)
-		require.NoError(t, err)
-		require.NotNil(t, rev)
 	})
 
 	t.Run("unreadable cert file is reported", func(t *testing.T) {

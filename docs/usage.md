@@ -22,8 +22,6 @@ This document covers every field accepted by the Horizon SPIRE UpstreamAuthority
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
 | `revocation_reason`         | string   | yes when revoking | Horizon revocation reason. One of `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`. |
-| `revocation_auth_mode`      | string   | no       | `primary` (default) reuses the issuance identity for revoke; `jwt_pop` uses a dedicated identity from `revocation_jwt_auth`. The signing layer for the JWT proof-of-possession bearer assertion is planned for a future release; today the dedicated identity authenticates via mTLS only. |
-| `revocation_jwt_auth` block | block    | yes when `jwt_pop` | Cert and key paths for the dedicated revocation identity.                                                                            |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
 | `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). Default `3`.                                              |
 | `retry_backoff`             | duration | no       | Base delay for exponential backoff. Default `1s`.                                                                                     |
@@ -49,14 +47,7 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 
 PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake.
 
-### `revocation_jwt_auth`
-
-| Field              | Required | Env override                          |
-| ------------------ | -------- | ------------------------------------- |
-| `client_cert_path` | yes      | `HORIZON_REVOCATION_JWT_CERT_PATH`    |
-| `client_key_path`  | yes      | `HORIZON_REVOCATION_JWT_KEY_PATH`     |
-
-Required only when `revocation_auth_mode = "jwt_pop"`. Forbidden otherwise.
+Revocation requests reuse the same authenticated identity as issuance. The plugin does not hold the private key of the SPIRE intermediate it asks Horizon to issue, so a JWT proof-of-possession revocation channel is not feasible.
 
 ## Built-in labels
 
@@ -123,7 +114,7 @@ UpstreamAuthority "horizon" {
 }
 ```
 
-### mTLS with revoke-on-rotate (primary mode)
+### mTLS with revoke-on-rotate
 
 ```hcl
 UpstreamAuthority "horizon" {
@@ -143,37 +134,6 @@ UpstreamAuthority "horizon" {
 
         revoke_previous_on_rotate = true
         revocation_reason         = "SUPERSEDED"
-        revocation_auth_mode      = "primary"
-    }
-}
-```
-
-### Revocation via dedicated JWT-PoP identity
-
-```hcl
-UpstreamAuthority "horizon" {
-    plugin_cmd      = "/opt/spire/plugins/bin/horizon-spire-upstreamauthority-plugin"
-    plugin_checksum = "<sha256>"
-
-    plugin_data {
-        endpoint = "https://horizon.example.com"
-        profile  = "spire-intermediate-ca"
-
-        password_auth {
-            api_id  = "spire-server"
-            api_key = "<api key>"
-        }
-
-        ca_bundle_path = "/etc/spire/horizon-ca.pem"
-
-        revoke_previous_on_rotate = true
-        revocation_reason         = "SUPERSEDED"
-        revocation_auth_mode      = "jwt_pop"
-
-        revocation_jwt_auth {
-            client_cert_path = "/etc/spire/horizon-revoke.crt"
-            client_key_path  = "/etc/spire/horizon-revoke.key"
-        }
 
         allowed_trust_domains = ["example.org", "internal.example.org"]
     }

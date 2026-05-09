@@ -46,7 +46,6 @@ password_auth {
 				require.Equal(t, defaultTimeout, cfg.Timeout)
 				require.Equal(t, defaultMaxRetries, cfg.MaxRetries)
 				require.Equal(t, defaultRetryBackoff, cfg.RetryBackoff)
-				require.Equal(t, revocationAuthModePrimary, cfg.RevocationAuthMode)
 				require.False(t, cfg.RevokePreviousOnRotate)
 			},
 		},
@@ -244,72 +243,6 @@ revocation_reason         = "superseded"
 revocation_reason = "SUPERSEDED"
 `,
 			warnSub: "will be ignored",
-		},
-		{
-			name: "jwt_pop without revocation_jwt_auth is fatal",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-`,
-			expectFatal: true,
-			fatalSub:    "revocation_jwt_auth is required",
-		},
-		{
-			name: "primary mode with jwt_auth block is fatal",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "primary"
-revocation_jwt_auth {
-  client_cert_path = "/c"
-  client_key_path  = "/k"
-}
-`,
-			expectFatal: true,
-			fatalSub:    "forbidden when revocation_auth_mode",
-		},
-		{
-			name: "jwt_pop with paths is valid",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-revocation_jwt_auth {
-  client_cert_path = "/etc/h/jwt.crt"
-  client_key_path  = "/etc/h/jwt.key"
-}
-`,
-			assertCfg: func(t *testing.T, cfg *Config) {
-				require.Equal(t, revocationAuthModeJwtPop, cfg.RevocationAuthMode)
-				require.NotNil(t, cfg.RevocationJwtAuth)
-				require.Equal(t, "/etc/h/jwt.crt", cfg.RevocationJwtAuth.ClientCertPath)
-			},
-		},
-		{
-			name: "jwt_pop paths from env",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-revocation_jwt_auth {}
-`,
-			env: map[string]string{
-				"HORIZON_REVOCATION_JWT_CERT_PATH": "/env/jwt.crt",
-				"HORIZON_REVOCATION_JWT_KEY_PATH":  "/env/jwt.key",
-			},
-			assertCfg: func(t *testing.T, cfg *Config) {
-				require.Equal(t, "/env/jwt.crt", cfg.RevocationJwtAuth.ClientCertPath)
-				require.Equal(t, "/env/jwt.key", cfg.RevocationJwtAuth.ClientKeyPath)
-			},
-		},
-		{
-			name: "unknown revocation_auth_mode is fatal",
-			hcl: baseHCL + `
-revocation_auth_mode = "weird"
-`,
-			expectFatal: true,
-			fatalSub:    "revocation_auth_mode must be",
 		},
 		{
 			name: "invalid timeout is fatal",

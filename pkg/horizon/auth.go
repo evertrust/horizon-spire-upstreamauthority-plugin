@@ -43,46 +43,6 @@ func buildPrimaryAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuratio
 	return hcfg, nil
 }
 
-// buildRevocationAuth produces a horizon-go *Configuration for the revocation
-// channel. When revocation_auth_mode is "primary" this returns nil to signal
-// that the caller should reuse the primary configuration; in jwt_pop mode it
-// returns a separate configuration carrying the JWT-PoP credentials.
-//
-// The actual JWT-PoP HTTP signing wrapper is wired by the issue that lights
-// up revocation; the loaded certificate is attached to the returned
-// configuration so the signer can read it from a single place.
-func buildRevocationAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuration, error) {
-	if !cfg.RevokePreviousOnRotate {
-		return nil, nil
-	}
-	if cfg.RevocationAuthMode == revocationAuthModePrimary {
-		return nil, nil
-	}
-	if cfg.RevocationAuthMode != revocationAuthModeJwtPop {
-		return nil, fmt.Errorf("unsupported revocation_auth_mode %q", cfg.RevocationAuthMode)
-	}
-	if cfg.RevocationJwtAuth == nil {
-		return nil, errors.New("revocation_jwt_auth is required for jwt_pop mode")
-	}
-
-	tlsCert, err := loadKeyPair(cfg.RevocationJwtAuth.ClientCertPath, cfg.RevocationJwtAuth.ClientKeyPath, readFile)
-	if err != nil {
-		return nil, fmt.Errorf("revocation_jwt_auth: %w", err)
-	}
-
-	hcfg, err := newHorizonConfiguration(cfg, readFile)
-	if err != nil {
-		return nil, err
-	}
-	// Attach the loaded JWT-PoP cert so the revocation HTTP signer added in a
-	// follow-up issue can pick it up from the configuration; without this the
-	// loaded credential would be silently discarded. SetCertAuth writes the
-	// certificate slice on the same *tls.Config that backs the transport this
-	// function installed in newHorizonConfiguration.
-	hcfg.SetCertAuth(tlsCert)
-	return hcfg, nil
-}
-
 // newHorizonConfiguration creates a base horizon-go Configuration and applies
 // the transport-level settings (timeout, TLS, proxy) shared across primary and
 // revocation channels. All TLS attributes are written directly on the local

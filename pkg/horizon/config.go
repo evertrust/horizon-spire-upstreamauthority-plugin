@@ -23,9 +23,6 @@ const (
 	defaultMaxRetries   = 3
 	defaultRetryBackoff = time.Second
 
-	revocationAuthModePrimary = "primary"
-	revocationAuthModeJwtPop  = "jwt_pop"
-
 	dnStrategyCN  = "cn"
 	dnStrategyDNS = "dns"
 	dnStrategyURI = "uri"
@@ -51,8 +48,6 @@ type rawConfig struct {
 	AllowedTrustDomains    []string          `hcl:"allowed_trust_domains"`
 	RevokePreviousOnRotate bool              `hcl:"revoke_previous_on_rotate"`
 	RevocationReason       string            `hcl:"revocation_reason"`
-	RevocationAuthMode     string            `hcl:"revocation_auth_mode"`
-	RevocationJwtAuth      *rawJwtAuth       `hcl:"revocation_jwt_auth"`
 	Timeout                string            `hcl:"timeout"`
 	MaxRetries             *int              `hcl:"max_retries"`
 	RetryBackoff           string            `hcl:"retry_backoff"`
@@ -69,11 +64,6 @@ type rawCertAuth struct {
 	ClientKeyPath  string `hcl:"client_key_path"`
 }
 
-type rawJwtAuth struct {
-	ClientCertPath string `hcl:"client_cert_path"`
-	ClientKeyPath  string `hcl:"client_key_path"`
-}
-
 // PasswordAuthConfig carries primary identity credentials for header-based auth.
 type PasswordAuthConfig struct {
 	APIID  string
@@ -83,13 +73,6 @@ type PasswordAuthConfig struct {
 // CertAuthConfig carries primary identity credentials for mTLS auth. Paths
 // only; inline PEM is intentionally not accepted.
 type CertAuthConfig struct {
-	ClientCertPath string
-	ClientKeyPath  string
-}
-
-// JwtAuthConfig carries the certificate and key paths used for JWT
-// proof-of-possession on the revocation channel.
-type JwtAuthConfig struct {
 	ClientCertPath string
 	ClientKeyPath  string
 }
@@ -119,8 +102,6 @@ type Config struct {
 
 	RevokePreviousOnRotate bool
 	RevocationReason       string
-	RevocationAuthMode     string
-	RevocationJwtAuth      *JwtAuthConfig
 
 	Timeout      time.Duration
 	MaxRetries   int
@@ -188,7 +169,6 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		AllowedTrustDomains:    raw.AllowedTrustDomains,
 		RevokePreviousOnRotate: raw.RevokePreviousOnRotate,
 		RevocationReason:       strings.ToUpper(strings.TrimSpace(raw.RevocationReason)),
-		RevocationAuthMode:     strings.TrimSpace(raw.RevocationAuthMode),
 		MetricsAddr:            strings.TrimSpace(raw.MetricsAddr),
 	}
 
@@ -263,33 +243,6 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	}
 
 	// revocation
-	if cfg.RevocationAuthMode == "" {
-		cfg.RevocationAuthMode = revocationAuthModePrimary
-	}
-	switch cfg.RevocationAuthMode {
-	case revocationAuthModePrimary:
-		if raw.RevocationJwtAuth != nil {
-			addFatal("revocation_jwt_auth is forbidden when revocation_auth_mode = \"primary\"")
-		}
-	case revocationAuthModeJwtPop:
-		if raw.RevocationJwtAuth == nil {
-			addFatal("revocation_jwt_auth is required when revocation_auth_mode = \"jwt_pop\"")
-		} else {
-			cfg.RevocationJwtAuth = &JwtAuthConfig{
-				ClientCertPath: firstNonEmpty(raw.RevocationJwtAuth.ClientCertPath, getEnv("HORIZON_REVOCATION_JWT_CERT_PATH")),
-				ClientKeyPath:  firstNonEmpty(raw.RevocationJwtAuth.ClientKeyPath, getEnv("HORIZON_REVOCATION_JWT_KEY_PATH")),
-			}
-			if cfg.RevocationJwtAuth.ClientCertPath == "" {
-				addFatal("revocation_jwt_auth.client_cert_path (or HORIZON_REVOCATION_JWT_CERT_PATH) is required")
-			}
-			if cfg.RevocationJwtAuth.ClientKeyPath == "" {
-				addFatal("revocation_jwt_auth.client_key_path (or HORIZON_REVOCATION_JWT_KEY_PATH) is required")
-			}
-		}
-	default:
-		addFatal("revocation_auth_mode must be \"primary\" or \"jwt_pop\"")
-	}
-
 	if cfg.RevokePreviousOnRotate {
 		if cfg.RevocationReason == "" {
 			addFatal("revocation_reason is required when revoke_previous_on_rotate = true")

@@ -31,44 +31,32 @@ password_auth {
 
 ### 3. `password_auth and cert_auth are mutually exclusive`
 
-Only one primary authentication mode is permitted. If you intended JWT-PoP for revocation, drop the conflict and add:
-
-```hcl
-revocation_auth_mode = "jwt_pop"
-revocation_jwt_auth {
-    client_cert_path = "/path/to/cert.crt"
-    client_key_path  = "/path/to/key.key"
-}
-```
+Only one primary authentication mode is permitted. Pick one block and remove the other.
 
 ### 4. `revocation_reason is required when revoke_previous_on_rotate = true`
 
 When opting into plugin-driven revocation, set the reason explicitly. Acceptable values are `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`.
 
-### 5. `revocation_jwt_auth is required when revocation_auth_mode = "jwt_pop"`
-
-The JWT-PoP block is mandatory in that mode and forbidden otherwise. Either drop `revocation_auth_mode = "jwt_pop"` or add the block.
-
-### 6. `Horizon profile returned status=pending`
+### 5. `Horizon profile returned status=pending`
 
 The plugin only consumes profiles that auto-approve enrollment requests. If your profile has a manual approval step, the plugin returns `FailedPrecondition` and SPIRE Server blocks rotation. Either:
 
 - Configure the Horizon profile to auto-approve, or
 - Use a separate profile dedicated to the SPIRE plugin.
 
-### 7. `last chain entry is not a self-signed CA`
+### 6. `last chain entry is not a self-signed CA`
 
 Horizon's `/api/v1/rfc5280/tc` returned a chain whose final entry is not self-signed. The plugin refuses to promote a non-anchor to `UpstreamX509Roots`. Verify the issuing CA in Horizon is configured correctly (the chain must terminate at a self-signed root).
 
-### 8. `metrics_addr is not a valid host:port listen address`
+### 7. `metrics_addr is not a valid host:port listen address`
 
 `metrics_addr` requires a numeric port. Use `127.0.0.1:9090`, not `localhost:prometheus`. Bind to a loopback interface unless the host network is trusted; the metrics expose certificate issuance cadence and rate.
 
-### 9. `EADDRINUSE` from the metrics listener on Configure
+### 8. `EADDRINUSE` from the metrics listener on Configure
 
 The plugin shuts down the previous metrics listener before binding the new one, so a Configure RPC with the same `metrics_addr` should succeed. If the address is held by another process, Configure fails. Either change `metrics_addr` to a free port or stop the conflicting process.
 
-### 10. `client_key is required for mTLS authentication`
+### 9. `client_key is required for mTLS authentication`
 
 Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set. If you supply one via env (`HORIZON_CLIENT_CERT_PATH`) and one via HCL, the plugin still requires both to be non-empty.
 
