@@ -298,7 +298,6 @@ func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body
 		// Surface a redacted error carrying the HTTP status code only. The
 		// raw body is discarded so a misformed config or upstream error
 		// message cannot echo field values back into SPIRE logs.
-		_ = respBody
 		return nil, &httpStatusError{method: method, path: path, code: resp.StatusCode}
 	}
 	return respBody, nil

@@ -83,6 +83,14 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	p.emitWarnings(diags)
 
+	// Stop the previous metrics listener before binding the new one. This
+	// avoids EADDRINUSE when the operator reconfigures with the same
+	// metrics_addr (the common case when only credentials change).
+	p.mtx.Lock()
+	previousMetrics := p.metrics
+	p.mtx.Unlock()
+	shutdownAll(previousMetrics)
+
 	metrics, err := newMetricsServer(cfg.MetricsAddr)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
@@ -115,7 +123,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	}
 
 	p.mtx.Lock()
-	previousMetrics := p.metrics
 	// Reset previousCertID on every Configure so a stale ID accumulated while
 	// revoke-on-rotate was disabled cannot be revoked the first time the
 	// feature is enabled.
@@ -125,10 +132,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.revoke = revokeClient
 	p.metrics = metrics
 	p.mtx.Unlock()
-
-	// Stop the previous metrics listener (if any) outside the lock so
-	// shutdown does not hold the plugin mutex.
-	shutdownAll(previousMetrics)
 
 	if l := p.snapshotLogger(); l != nil {
 		l.Info(
@@ -260,7 +263,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 
 	// Update previousCertID before stream.Send so a transient send failure
 	// does not strand the new certificate's ID outside the revoke ledger.
-	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
+	// The revoke runs in a goroutine with a context detached from the
+	// stream so SPIRE-side cancellation cannot abort it and Horizon latency
+	// does not block the stream.Send below.
+	go p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
 
 	if err := stream.Send(resp); err != nil {
 		outcome = "stream_send_failed"

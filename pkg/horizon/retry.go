@@ -6,7 +6,7 @@ package horizon
 import (
 	"context"
 	"errors"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"time"
@@ -24,16 +24,17 @@ type retryPolicy struct {
 }
 
 // defaultRetryPolicy builds a retry policy from the validated config plus the
-// production clock and a non-deterministic jitter source. Tests construct
-// their own policy with deterministic injections.
+// production clock and a non-deterministic jitter source. The jitter only
+// affects backoff timing, never security-sensitive material; math/rand/v2
+// uses a ChaCha8 generator auto-seeded from the OS entropy pool, which is
+// adequate for this use.
 func defaultRetryPolicy(cfg *Config) *retryPolicy {
-	src := rand.New(rand.NewSource(time.Now().UnixNano())) //nolint:gosec // jitter only, not security-sensitive
 	return &retryPolicy{
 		maxRetries: cfg.MaxRetries,
 		baseDelay:  cfg.RetryBackoff,
 		now:        time.Now,
 		sleep:      sleepCtx,
-		jitter:     src.Float64,
+		jitter:     rand.Float64, // #nosec G404 -- jitter is not security-sensitive
 	}
 }
 

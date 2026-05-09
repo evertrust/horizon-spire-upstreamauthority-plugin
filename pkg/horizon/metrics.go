@@ -30,6 +30,7 @@ type metricsServer struct {
 
 	srv      *http.Server
 	listener net.Listener
+	serveErr chan error
 }
 
 // newMetricsServer registers instruments and, when addr is non-empty, starts
@@ -80,10 +81,30 @@ func newMetricsServer(addr string) (*metricsServer, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 	m.listener = listener
+	m.serveErr = make(chan error, 1)
 	go func() {
-		_ = m.srv.Serve(listener)
+		err := m.srv.Serve(listener)
+		// Serve always returns a non-nil error; ErrServerClosed is the
+		// expected outcome on shutdown and is filtered by serveErrCh
+		// consumers.
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			select {
+			case m.serveErr <- err:
+			default:
+			}
+		}
 	}()
 	return m, nil
+}
+
+// serveErrCh exposes the channel that receives non-shutdown errors from the
+// HTTP listener so callers (typically the plugin) can log them. Returns nil
+// when no listener is active.
+func (m *metricsServer) serveErrCh() <-chan error {
+	if m == nil {
+		return nil
+	}
+	return m.serveErr
 }
 
 // observeMint records the outcome and duration of a MintX509CAAndSubscribe
