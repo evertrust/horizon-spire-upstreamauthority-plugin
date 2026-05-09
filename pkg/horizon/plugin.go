@@ -7,6 +7,8 @@ package horizon
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"os"
 	"sync"
 
@@ -24,12 +26,13 @@ type Plugin struct {
 	upstreamauthorityv1.UnimplementedUpstreamAuthorityServer
 	configv1.UnimplementedConfigServer
 
-	mtx     sync.RWMutex
-	logger  hclog.Logger
-	version string
-	config  *Config
-	primary Client
-	revoke  Client
+	mtx            sync.RWMutex
+	logger         hclog.Logger
+	version        string
+	config         *Config
+	primary        Client
+	revoke         Client
+	previousCertID string
 
 	hooks struct {
 		getEnv           func(string) string
@@ -100,13 +103,18 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	}
 
 	p.mtx.Lock()
+	// Reset previousCertID on every Configure so a stale ID accumulated while
+	// revoke-on-rotate was disabled cannot be revoked the first time the
+	// feature is enabled.
+	p.previousCertID = ""
 	p.config = cfg
 	p.primary = primaryClient
 	p.revoke = revokeClient
 	p.mtx.Unlock()
 
 	if l := p.snapshotLogger(); l != nil {
-		l.Info("horizon upstreamauthority plugin configured",
+		l.Info(
+			"horizon upstreamauthority plugin configured",
 			"endpoint", cfg.Endpoint,
 			"profile", cfg.Profile,
 			"primary_auth", primaryAuthLabel(cfg),
@@ -139,10 +147,153 @@ func (p *Plugin) Validate(_ context.Context, req *configv1.ValidateRequest) (*co
 	}, nil
 }
 
-// MintX509CAAndSubscribe is implemented in a subsequent issue. Until then, the
-// stream returns FailedPrecondition so SPIRE surfaces a clear error.
-func (p *Plugin) MintX509CAAndSubscribe(_ *upstreamauthorityv1.MintX509CARequest, _ upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
-	return status.Error(codes.Unimplemented, "MintX509CAAndSubscribe is not yet implemented in this build")
+// MintX509CAAndSubscribe issues a fresh X.509 intermediate CA for SPIRE by
+// submitting the supplied CSR to Horizon's WebRA enroll workflow. Behaviour:
+//
+//  1. Validate CSR (parse + signature + optional trust domain allowlist).
+//  2. Build the WebRA enroll payload from the validated config.
+//  3. Submit through the primary Horizon client.
+//  4. Decode the leaf and the trust chain; split into [leaf+intermediates]
+//     and [root].
+//  5. Send a single MintX509CAResponse on the stream.
+//  6. If revoke_previous_on_rotate is enabled and a prior cert ID was
+//     recorded, fire a best-effort revoke against it.
+//  7. Hold the stream open until SPIRE cancels the request context.
+func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CARequest, stream upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
+	cfg, primary, revoke, version := p.snapshotState()
+	if cfg == nil || primary == nil {
+		return status.Error(codes.FailedPrecondition, "plugin is not configured")
+	}
+
+	csr, err := x509.ParseCertificateRequest(req.GetCsr())
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "parse CSR: %v", err)
+	}
+	trustDomain, err := validateCSR(csr, cfg.AllowedTrustDomains)
+	if err != nil {
+		// Allowlist failure surfaces as PermissionDenied; signature failures
+		// and other validation issues surface as InvalidArgument.
+		if errors.Is(err, errTrustDomainNotAllowed) {
+			return status.Errorf(codes.PermissionDenied, "%v", err)
+		}
+		return status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+
+	csrPEM := pemFromCSRBytes(req.GetCsr())
+	enroll, err := buildEnrollRequest(cfg, csr, csrPEM, version)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
+	}
+
+	ctx := stream.Context()
+	logger := p.snapshotLogger().Named("MintX509CA").With("trust_domain", trustDomain)
+
+	result, err := primary.SubmitEnroll(ctx, enroll)
+	if err != nil {
+		logger.Error("Horizon enroll submit failed", "error", err)
+		return status.Errorf(codes.Internal, "submit enroll: %v", err)
+	}
+
+	switch result.Status {
+	case "approved", "completed":
+		// proceed
+	case "pending":
+		return status.Error(codes.FailedPrecondition,
+			"Horizon profile returned status=pending; configure the profile to auto-approve SPIRE enrollment requests")
+	case "denied":
+		return status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
+	default:
+		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
+	}
+
+	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM)
+	if err != nil {
+		return status.Errorf(codes.Internal, "decode chain: %v", err)
+	}
+	logger.Info(
+		"Horizon issued SPIRE intermediate",
+		"cert_id", result.CertificateID,
+		"leaf_dn", leaf.Subject.String(),
+		"chain_len", len(caChain),
+	)
+
+	resp := &upstreamauthorityv1.MintX509CAResponse{
+		X509CaChain:       toPluginCerts(caChain),
+		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
+	}
+
+	// Update previousCertID before stream.Send so a transient send failure
+	// does not strand the new certificate's ID outside the revoke ledger.
+	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
+
+	if err := stream.Send(resp); err != nil {
+		return status.Errorf(codes.Internal, "stream send: %v", err)
+	}
+
+	// Hold the stream open until SPIRE cancels. SPIRE expects the
+	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
+	// since Horizon does not push events, we wait until the request context
+	// is cancelled and return without sending further messages.
+	<-ctx.Done()
+	return nil
+}
+
+// handleRevokeOnRotate fires a best-effort revoke against the previously
+// minted certificate ID when the operator opted in. Failure is logged but
+// never propagated to SPIRE. The revoke runs against a context detached from
+// the SPIRE stream so a SPIRE-side cancel cannot abort the revoke window.
+func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revoke Client, newCertID string, logger hclog.Logger) {
+	if !cfg.RevokePreviousOnRotate {
+		p.setPreviousCertID(newCertID)
+		return
+	}
+	previous := p.swapPreviousCertID(newCertID)
+	if previous == "" || revoke == nil {
+		return
+	}
+	// Detach from the stream context: the revoke is best-effort and must not
+	// be cancelled by SPIRE tearing the stream down. The configured timeout
+	// still bounds the call via the HTTP client.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	defer cancel()
+
+	err := revoke.SubmitRevoke(ctx, RevokeRequest{
+		CertificateID: previous,
+		Reason:        cfg.RevocationReason,
+	})
+	if err != nil {
+		if logger != nil {
+			logger.Warn("revoke-on-rotate failed; continuing", "previous_cert_id", previous, "error", err)
+		}
+		return
+	}
+	if logger != nil {
+		logger.Info(
+			"revoked previous SPIRE intermediate",
+			"previous_cert_id", previous,
+			"reason", cfg.RevocationReason,
+		)
+	}
+}
+
+func (p *Plugin) snapshotState() (*Config, Client, Client, string) {
+	p.mtx.RLock()
+	defer p.mtx.RUnlock()
+	return p.config, p.primary, p.revoke, p.version
+}
+
+func (p *Plugin) setPreviousCertID(id string) {
+	p.mtx.Lock()
+	p.previousCertID = id
+	p.mtx.Unlock()
+}
+
+func (p *Plugin) swapPreviousCertID(newID string) string {
+	p.mtx.Lock()
+	defer p.mtx.Unlock()
+	prev := p.previousCertID
+	p.previousCertID = newID
+	return prev
 }
 
 // PublishJWTKeyAndSubscribe is intentionally not supported; SPIRE JWT signing
@@ -158,10 +309,15 @@ func (p *Plugin) SubscribeToLocalBundle(*upstreamauthorityv1.SubscribeToLocalBun
 }
 
 // snapshotLogger returns the current logger under a read lock so callers do
-// not race with SetLogger during startup.
+// not race with SetLogger during startup. A null logger is returned when
+// SetLogger has not been called yet so direct callers (tests, fuzzers, future
+// embedded uses) cannot panic on a nil logger.
 func (p *Plugin) snapshotLogger() hclog.Logger {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
+	if p.logger == nil {
+		return hclog.NewNullLogger()
+	}
 	return p.logger
 }
 

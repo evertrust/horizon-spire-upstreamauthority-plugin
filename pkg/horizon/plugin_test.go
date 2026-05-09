@@ -14,6 +14,7 @@ import (
 
 	horizon "github.com/evertrust/horizon-go/v2"
 	"github.com/hashicorp/go-hclog"
+	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -259,5 +260,13 @@ func TestUnimplementedRPCsReturnUnimplemented(t *testing.T) {
 	p := New()
 	require.Equal(t, codes.Unimplemented, status.Code(p.PublishJWTKeyAndSubscribe(nil, nil)))
 	require.Equal(t, codes.Unimplemented, status.Code(p.SubscribeToLocalBundle(nil, nil)))
-	require.Equal(t, codes.Unimplemented, status.Code(p.MintX509CAAndSubscribe(nil, nil)))
+}
+
+func TestMintX509CARequiresConfigure(t *testing.T) {
+	t.Parallel()
+
+	p := New()
+	p.SetLogger(hclog.NewNullLogger())
+	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{}, nil)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
