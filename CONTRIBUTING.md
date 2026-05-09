@@ -58,7 +58,7 @@ Useful targets:
 Follow Conventional Commits where reasonable:
 
 ```
-feat: add jwt-pop revocation client
+feat: add proxy_url support to Configure
 fix: reject inline PEM in cert_auth block
 docs: clarify dn_strategy fallback ordering
 test: cover trust-domain whitelist edge cases

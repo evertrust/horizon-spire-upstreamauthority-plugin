@@ -15,11 +15,9 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	horizon "github.com/evertrust/horizon-go/v2"
 	"github.com/hashicorp/go-hclog"
 	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
@@ -207,12 +205,11 @@ func TestMintPendingStatus(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 
-func TestRevokeOnRotatePrimary(t *testing.T) {
+func TestRevokeOnRotate(t *testing.T) {
 	t.Parallel()
 	p, fh := configurePluginWithFakeHorizon(t, `
 revoke_previous_on_rotate = true
 revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "primary"
 `)
 	csr := mintCSR(t, "example.org")
 
@@ -226,85 +223,6 @@ revocation_auth_mode      = "primary"
 	require.Equal(t, "SUPERSEDED", fh.LastRevokeReason)
 }
 
-func TestRevokeOnRotateJwtPopUsesDedicatedClient(t *testing.T) {
-	t.Parallel()
-
-	// Build a plugin manually so we can supply two distinct factory hooks
-	// distinguishable by their ID, while still talking to a real FakeHorizon
-	// for the issuance side.
-	fh := testutil.NewFakeHorizon(t)
-	cert, key := generateClientPair(t)
-	files := map[string][]byte{"/etc/horizon/jwt.crt": cert, "/etc/horizon/jwt.key": key}
-
-	p := New()
-	p.SetLogger(hclog.NewNullLogger())
-	p.hooks.getEnv = func(string) string { return "" }
-	p.hooks.readFile = func(path string) ([]byte, error) {
-		b, ok := files[path]
-		if !ok {
-			return nil, fmt.Errorf("missing: %s", path)
-		}
-		return append([]byte(nil), b...), nil
-	}
-	var (
-		primaryEnrollCalls atomic.Int32
-		primaryRevokeCalls atomic.Int32
-		jwtPopRevokeCalls  atomic.Int32
-		callsLock          sync.Mutex
-	)
-	p.hooks.newHorizonClient = func(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error) {
-		callsLock.Lock()
-		defer callsLock.Unlock()
-		isPrimary := primaryEnrollCalls.Load() == 0 && primaryRevokeCalls.Load() == 0
-		// Heuristic: the first factory invocation is primary, the second is
-		// the dedicated JWT-PoP revocation client.
-		base, err := newHorizonAPIClientWithObservability(cfg, retry, metrics)
-		if err != nil {
-			return nil, err
-		}
-		if isPrimary {
-			primaryEnrollCalls.Add(1)
-			return &countingClient{
-				inner:   base,
-				enroll:  &primaryEnrollCalls,
-				revokes: &primaryRevokeCalls,
-			}, nil
-		}
-		return &countingClient{
-			inner:   base,
-			revokes: &jwtPopRevokeCalls,
-		}, nil
-	}
-
-	hcl := fmt.Sprintf(`
-endpoint                = %q
-allow_insecure_endpoint = true
-profile                 = "spire-intermediate-ca"
-password_auth {
-  api_id  = "id"
-  api_key = "key"
-}
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-revocation_jwt_auth {
-  client_cert_path = "/etc/horizon/jwt.crt"
-  client_key_path  = "/etc/horizon/jwt.key"
-}
-`, fh.URL())
-
-	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
-	require.NoError(t, err)
-
-	csr := mintCSR(t, "example.org")
-	mintAndDrain(t, p, csr) // no revoke yet
-	mintAndDrain(t, p, csr) // revoke fires through jwt-pop client
-
-	require.Equal(t, int32(0), primaryRevokeCalls.Load(), "primary client must never revoke when revocation_auth_mode=jwt_pop")
-	require.Equal(t, int32(1), jwtPopRevokeCalls.Load())
-	require.Equal(t, 1, fh.RevokeCalls())
-}
-
 func mintAndDrain(t *testing.T, p *Plugin, csr []byte) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -315,31 +233,4 @@ func mintAndDrain(t *testing.T, p *Plugin, csr []byte) {
 	require.Eventually(t, func() bool { return len(stream.snapshotResponses()) == 1 }, 5*time.Second, 25*time.Millisecond)
 	cancel()
 	require.NoError(t, <-done)
-}
-
-// countingClient wraps a Client and records the number of times each method is
-// invoked. Used to assert that the primary client is never used for revoke
-// when revocation_auth_mode = "jwt_pop".
-type countingClient struct {
-	inner   Client
-	enroll  *atomic.Int32
-	revokes *atomic.Int32
-}
-
-func (c *countingClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
-	if c.enroll != nil {
-		c.enroll.Add(1)
-	}
-	return c.inner.SubmitEnroll(ctx, req)
-}
-
-func (c *countingClient) GetRequest(ctx context.Context, id string) (*EnrollResult, error) {
-	return c.inner.GetRequest(ctx, id)
-}
-
-func (c *countingClient) SubmitRevoke(ctx context.Context, req RevokeRequest) error {
-	if c.revokes != nil {
-		c.revokes.Add(1)
-	}
-	return c.inner.SubmitRevoke(ctx, req)
 }

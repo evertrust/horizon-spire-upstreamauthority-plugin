@@ -126,8 +126,7 @@ password_auth {
 	require.NoError(t, err)
 
 	first := ledger.snapshot()
-	require.Len(t, first, 1, "primary-mode revocation must reuse the primary client")
-	require.Same(t, p.primary, p.revoke, "primary-mode revocation must reuse the primary client")
+	require.Len(t, first, 1, "Configure must build a single Horizon client")
 
 	// Reconfigure with new credentials. New clients must replace the old.
 	hcl2 := `
@@ -144,39 +143,6 @@ password_auth {
 	all := ledger.snapshot()
 	require.Len(t, all, 2)
 	require.NotSame(t, first[0], p.primary, "Configure must replace the primary client")
-}
-
-func TestConfigureBuildsSeparateRevocationClient(t *testing.T) {
-	t.Parallel()
-
-	certPEM, keyPEM := generateClientPair(t)
-	files := map[string][]byte{
-		"/etc/h/jwt.crt": certPEM,
-		"/etc/h/jwt.key": keyPEM,
-	}
-	p, ledger := newPluginWithFakes(t, files)
-
-	hcl := `
-endpoint = "https://horizon.example.com"
-profile  = "spire-intermediate-ca"
-password_auth {
-  api_id  = "id"
-  api_key = "key"
-}
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-revocation_auth_mode      = "jwt_pop"
-revocation_jwt_auth {
-  client_cert_path = "/etc/h/jwt.crt"
-  client_key_path  = "/etc/h/jwt.key"
-}
-`
-	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
-	require.NoError(t, err)
-
-	all := ledger.snapshot()
-	require.Len(t, all, 2, "jwt_pop revocation must build a dedicated client")
-	require.NotSame(t, p.primary, p.revoke, "primary and revocation clients must be distinct in jwt_pop mode")
 }
 
 func TestValidateReportsDiagnostics(t *testing.T) {

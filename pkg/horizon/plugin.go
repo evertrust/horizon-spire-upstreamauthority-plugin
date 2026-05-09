@@ -32,7 +32,6 @@ type Plugin struct {
 	version        string
 	config         *Config
 	primary        Client
-	revoke         Client
 	previousCertID string
 	metrics        *metricsServer
 
@@ -108,20 +107,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
 	}
 
-	revokeHC, err := buildRevocationAuth(cfg, p.hooks.readFile)
-	if err != nil {
-		shutdownAll(metrics)
-		return nil, status.Errorf(codes.InvalidArgument, "build revocation auth: %v", err)
-	}
-	revokeClient := primaryClient
-	if revokeHC != nil {
-		revokeClient, err = p.hooks.newHorizonClient(revokeHC, retry, metrics)
-		if err != nil {
-			shutdownAll(metrics)
-			return nil, status.Errorf(codes.Internal, "build revocation horizon client: %v", err)
-		}
-	}
-
 	p.mtx.Lock()
 	// Reset previousCertID on every Configure so a stale ID accumulated while
 	// revoke-on-rotate was disabled cannot be revoked the first time the
@@ -129,7 +114,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.previousCertID = ""
 	p.config = cfg
 	p.primary = primaryClient
-	p.revoke = revokeClient
 	p.metrics = metrics
 	p.mtx.Unlock()
 
@@ -140,7 +124,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 			"profile", cfg.Profile,
 			"primary_auth", primaryAuthLabel(cfg),
 			"revoke_previous_on_rotate", cfg.RevokePreviousOnRotate,
-			"revocation_auth_mode", cfg.RevocationAuthMode,
 		)
 	}
 
@@ -181,7 +164,7 @@ func (p *Plugin) Validate(_ context.Context, req *configv1.ValidateRequest) (*co
 //     recorded, fire a best-effort revoke against it.
 //  7. Hold the stream open until SPIRE cancels the request context.
 func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CARequest, stream upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
-	cfg, primary, revoke, version, metrics := p.snapshotState()
+	cfg, primary, version, metrics := p.snapshotState()
 	if cfg == nil || primary == nil {
 		return status.Error(codes.FailedPrecondition, "plugin is not configured")
 	}
@@ -265,8 +248,11 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	// does not strand the new certificate's ID outside the revoke ledger.
 	// The revoke runs in a goroutine with a context detached from the
 	// stream so SPIRE-side cancellation cannot abort it and Horizon latency
-	// does not block the stream.Send below.
-	go p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
+	// does not block the stream.Send below. Revocation reuses the primary
+	// client because SPIRE Server, not the plugin, owns the private key of
+	// the issued intermediate, which rules out a key-bound revocation
+	// channel.
+	go p.handleRevokeOnRotate(ctx, cfg, primary, result.CertificateID, logger)
 
 	if err := stream.Send(resp); err != nil {
 		outcome = "stream_send_failed"
@@ -286,13 +272,13 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 // minted certificate ID when the operator opted in. Failure is logged but
 // never propagated to SPIRE. The revoke runs against a context detached from
 // the SPIRE stream so a SPIRE-side cancel cannot abort the revoke window.
-func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revoke Client, newCertID string, logger hclog.Logger) {
+func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, client Client, newCertID string, logger hclog.Logger) {
 	if !cfg.RevokePreviousOnRotate {
 		p.setPreviousCertID(newCertID)
 		return
 	}
 	previous := p.swapPreviousCertID(newCertID)
-	if previous == "" || revoke == nil {
+	if previous == "" || client == nil {
 		return
 	}
 	// Detach from the stream context: the revoke is best-effort and must not
@@ -301,7 +287,7 @@ func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revok
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	defer cancel()
 
-	err := revoke.SubmitRevoke(ctx, RevokeRequest{
+	err := client.SubmitRevoke(ctx, RevokeRequest{
 		CertificateID: previous,
 		Reason:        cfg.RevocationReason,
 	})
@@ -320,10 +306,10 @@ func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revok
 	}
 }
 
-func (p *Plugin) snapshotState() (*Config, Client, Client, string, *metricsServer) {
+func (p *Plugin) snapshotState() (*Config, Client, string, *metricsServer) {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
-	return p.config, p.primary, p.revoke, p.version, p.metrics
+	return p.config, p.primary, p.version, p.metrics
 }
 
 func (p *Plugin) setPreviousCertID(id string) {
