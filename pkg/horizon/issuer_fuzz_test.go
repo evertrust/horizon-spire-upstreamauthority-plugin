@@ -58,7 +58,9 @@ func FuzzSplitDNFields(f *testing.F) {
 		for _, f := range fields {
 			total += len(f)
 		}
-		if total > len(in)+len(fields) {
+		// No rune is duplicated in the output: every byte in `in` is
+		// either emitted into one field or consumed as a delimiter.
+		if total > len(in) {
 			t.Fatalf("splitDNFields produced more characters than input: in=%q fields=%v", in, fields)
 		}
 	})

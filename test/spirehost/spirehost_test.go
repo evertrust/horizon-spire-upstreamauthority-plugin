@@ -48,7 +48,8 @@ password_auth {
 	plugintest.Load(t, builtIn(plugin), &ua, plugintest.Configure(hcl))
 	require.NotNil(t, plugin)
 
-	// A second Configure call must succeed against the same plugin instance.
+	// Defense-in-depth: a nil Configure request must be rejected with an
+	// InvalidArgument-shaped error rather than panic.
 	_, err := plugin.Configure(context.Background(), nil)
 	if err == nil {
 		t.Fatal("expected nil request to be rejected by Configure")

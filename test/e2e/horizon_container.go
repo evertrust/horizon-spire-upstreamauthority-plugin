@@ -45,18 +45,21 @@ import (
 // terraform-provider-horizon e2e suite.
 const (
 	AdminUsername      = "administrator"
-	AdminPassword      = "kVQF8XWPbrSTSx32QFhZUMbU" //nolint:gosec
+	AdminPassword      = "kVQF8XWPbrSTSx32QFhZUMbU" // #nosec G101 -- test-only fixture credential
 	IntermediateCAProf = "spire-intermediate-ca"
 )
 
 // HorizonInstance bundles the three containers that make up a working
 // Horizon deployment: MongoDB, the Horizon application, and an Nginx in
-// front of Horizon to terminate TLS and serve REST.
+// front of Horizon to terminate TLS and serve REST. The Docker network is
+// owned by the instance and removed by Down so repeated suite runs do not
+// exhaust the daemon's address pool.
 type HorizonInstance struct {
 	Mongo   testcontainers.Container
 	Horizon testcontainers.Container
 	Nginx   testcontainers.Container
 	HTTPURL string
+	netRm   func(context.Context) error
 }
 
 // Up brings up the three containers, loads the Horizon database dump, and
@@ -81,21 +84,25 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("docker network: %w", err)
 	}
+	cleanupNet := func() { _ = netResource.Remove(ctx) }
 
 	mongo, mongoExternal, err := startMongo(ctx, mongoVersion, netResource.Name)
 	if err != nil {
+		cleanupNet()
 		return nil, fmt.Errorf("mongo: %w", err)
 	}
 
 	if err := loadDBDump(ctx, t, hrzVersion, mongoExternal); err != nil {
 		_ = mongo.Terminate(ctx)
+		cleanupNet()
 		return nil, fmt.Errorf("load db dump: %w", err)
 	}
 
 	hrzName := fmt.Sprintf("horizon-%d", time.Now().UnixNano())
-	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(mongo, ctx), netResource.Name)
+	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(ctx, mongo), netResource.Name)
 	if err != nil {
 		_ = mongo.Terminate(ctx)
+		cleanupNet()
 		return nil, fmt.Errorf("horizon: %w", err)
 	}
 
@@ -103,6 +110,7 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 	if err != nil {
 		_ = horizon.Terminate(ctx)
 		_ = mongo.Terminate(ctx)
+		cleanupNet()
 		return nil, fmt.Errorf("nginx: %w", err)
 	}
 
@@ -111,11 +119,13 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		Horizon: horizon,
 		Nginx:   nginx,
 		HTTPURL: httpURL,
+		netRm:   netResource.Remove,
 	}, nil
 }
 
-// Down terminates every container in reverse start order and ignores the
-// individual termination errors so cleanup always runs to completion.
+// Down terminates every container in reverse start order, removes the Docker
+// network, and ignores the individual termination errors so cleanup always
+// runs to completion even after partial setup failures.
 func (h *HorizonInstance) Down(ctx context.Context) {
 	if h == nil {
 		return
@@ -128,6 +138,9 @@ func (h *HorizonInstance) Down(ctx context.Context) {
 	}
 	if h.Mongo != nil {
 		_ = h.Mongo.Terminate(ctx)
+	}
+	if h.netRm != nil {
+		_ = h.netRm(ctx)
 	}
 }
 
@@ -168,11 +181,13 @@ func startMongo(ctx context.Context, version, networkName string) (testcontainer
 	return c, endpoint + "/horizon", nil
 }
 
-func mongoInternalCS(mongo testcontainers.Container, ctx context.Context) string {
+func mongoInternalCS(ctx context.Context, mongo testcontainers.Container) string {
 	insp, err := mongo.Inspect(ctx)
 	if err != nil {
 		return ""
 	}
+	// Docker prefixes container names with "/"; Podman does not. TrimPrefix
+	// is a no-op when the prefix is absent so the call is safe on both.
 	return fmt.Sprintf("mongodb://%s:27017/horizon", strings.TrimPrefix(insp.Name, "/"))
 }
 
@@ -188,14 +203,16 @@ func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) e
 	if err != nil {
 		return fmt.Errorf("read fixtures %s: %w (download from terraform-provider-horizon)", dbPath, err)
 	}
-	g, _ := errgroup.WithContext(ctx)
+	g, gctx := errgroup.WithContext(ctx)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
 		g.Go(func() error {
-			cmd := exec.CommandContext(ctx, "mongoimport", //nolint:gosec // controlled args
+			// Use the errgroup-derived context so a failure in one import
+			// cancels the rest instead of letting them run to completion.
+			cmd := exec.CommandContext(gctx, "mongoimport", // #nosec G204 -- controlled args, fixture filenames
 				"--db=horizon",
 				"--jsonArray",
 				"--file="+filepath.Join(dbPath, name),
@@ -217,10 +234,13 @@ func startHorizon(ctx context.Context, name, version, license, mongoCS, networkN
 		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
 		Networks:   []string{networkName},
 		Env: map[string]string{
+			// LICENSE is the Horizon container env key for the license value.
+			// Do not log the `license` variable; GitHub Actions redacts the
+			// raw secret string but a derived value would not be redacted.
 			"LICENSE":                 license,
 			"MONGODB_URI":             mongoCS,
-			"APPLICATION_SECRET":      "arandomsecretthatisverylongotherwiseplaywillnotbehappy",
-			"EVENT_SEAL_SECRET":       "arandomsecretthatisverylongotherwiseplaywillnotbehappy",
+			"APPLICATION_SECRET":      "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
+			"EVENT_SEAL_SECRET":       "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
 			"HOSTS_ALLOWED.0":         ".",
 			"HTTP_CERTIFICATE_HEADER": "SSL_CLIENT_CERT",
 			"ACME_URL_SCHEME":         "http",
