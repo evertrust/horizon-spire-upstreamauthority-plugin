@@ -1,0 +1,119 @@
+// Copyright 2026 Evertrust SAS
+// SPDX-License-Identifier: Apache-2.0
+
+package horizon
+
+import (
+	"context"
+	"errors"
+	"math/rand"
+	"net"
+	"net/http"
+	"time"
+)
+
+// retryPolicy controls bounded retries with jittered exponential backoff. The
+// clock and rand sources are injectable so unit tests can drive a
+// deterministic backoff sequence.
+type retryPolicy struct {
+	maxRetries int
+	baseDelay  time.Duration
+	now        func() time.Time
+	sleep      func(context.Context, time.Duration) error
+	jitter     func() float64 // returns a value in [0,1)
+}
+
+// defaultRetryPolicy builds a retry policy from the validated config plus the
+// production clock and a non-deterministic jitter source. Tests construct
+// their own policy with deterministic injections.
+func defaultRetryPolicy(cfg *Config) *retryPolicy {
+	src := rand.New(rand.NewSource(time.Now().UnixNano())) //nolint:gosec // jitter only, not security-sensitive
+	return &retryPolicy{
+		maxRetries: cfg.MaxRetries,
+		baseDelay:  cfg.RetryBackoff,
+		now:        time.Now,
+		sleep:      sleepCtx,
+		jitter:     src.Float64,
+	}
+}
+
+// run invokes op until it returns nil, the configured retry budget is
+// exhausted, or the context is cancelled. Only transient failures are
+// retried; non-retryable errors (4xx other than 408/429, validation errors)
+// surface immediately.
+func (p *retryPolicy) run(ctx context.Context, op func(context.Context) error) error {
+	var attempt int
+	for {
+		err := op(ctx)
+		if err == nil || !p.shouldRetry(err) {
+			return err
+		}
+		if attempt >= p.maxRetries {
+			return err
+		}
+		delay := p.delayFor(attempt)
+		if sleepErr := p.sleep(ctx, delay); sleepErr != nil {
+			return errors.Join(err, sleepErr)
+		}
+		attempt++
+	}
+}
+
+// shouldRetry classifies an error as transient (retryable) or terminal.
+// Network-level errors and HTTP 5xx (plus 408 Request Timeout and 429 Too
+// Many Requests) are retryable; everything else is terminal.
+func (p *retryPolicy) shouldRetry(err error) bool {
+	if err == nil {
+		return false
+	}
+	var hse *httpStatusError
+	if errors.As(err, &hse) {
+		switch {
+		case hse.code >= 500 && hse.code < 600:
+			return true
+		case hse.code == http.StatusRequestTimeout:
+			return true
+		case hse.code == http.StatusTooManyRequests:
+			return true
+		}
+		return false
+	}
+	// Network and TLS failures bubble up wrapped; most are net.Error or
+	// satisfy net.Error. Treat any net.Error.Timeout() and any net.OpError as
+	// transient.
+	var nerr net.Error
+	if errors.As(err, &nerr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
+}
+
+// delayFor computes the backoff duration for the given attempt. The base
+// delay doubles per attempt and is multiplied by a jitter factor in [0.5, 1.5)
+// so concurrent clients do not stampede a recovering Horizon.
+func (p *retryPolicy) delayFor(attempt int) time.Duration {
+	if p.baseDelay <= 0 {
+		return 0
+	}
+	multiplier := 1 << uint(attempt) //nolint:gosec // attempt is bounded by maxRetries
+	base := time.Duration(multiplier) * p.baseDelay
+	jitterFactor := 0.5 + p.jitter() // [0.5, 1.5)
+	return time.Duration(float64(base) * jitterFactor)
+}
+
+// sleepCtx pauses for the supplied duration but cancels early if ctx is
+// cancelled. Returned error is the context error or nil.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

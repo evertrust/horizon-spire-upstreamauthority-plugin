@@ -10,7 +10,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"os"
+	"reflect"
 	"sync"
+	"time"
 
 	horizon "github.com/evertrust/horizon-go/v2"
 	"github.com/hashicorp/go-hclog"
@@ -33,6 +35,7 @@ type Plugin struct {
 	primary        Client
 	revoke         Client
 	previousCertID string
+	metrics        *metricsServer
 
 	hooks struct {
 		getEnv           func(string) string
@@ -81,28 +84,38 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	p.emitWarnings(diags)
 
+	metrics, err := newMetricsServer(cfg.MetricsAddr)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
+	}
+
 	primaryHC, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
+		shutdownAll(metrics, nil)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
-	primaryClient, err := p.hooks.newHorizonClient(primaryHC)
+	primaryClient, err := p.buildClientWithObservability(primaryHC, cfg, metrics)
 	if err != nil {
+		shutdownAll(metrics, nil)
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
 	}
 
 	revokeHC, err := buildRevocationAuth(cfg, p.hooks.readFile)
 	if err != nil {
+		shutdownAll(metrics, nil)
 		return nil, status.Errorf(codes.InvalidArgument, "build revocation auth: %v", err)
 	}
 	revokeClient := primaryClient
 	if revokeHC != nil {
-		revokeClient, err = p.hooks.newHorizonClient(revokeHC)
+		revokeClient, err = p.buildClientWithObservability(revokeHC, cfg, metrics)
 		if err != nil {
+			shutdownAll(metrics, nil)
 			return nil, status.Errorf(codes.Internal, "build revocation horizon client: %v", err)
 		}
 	}
 
 	p.mtx.Lock()
+	previousMetrics := p.metrics
 	// Reset previousCertID on every Configure so a stale ID accumulated while
 	// revoke-on-rotate was disabled cannot be revoked the first time the
 	// feature is enabled.
@@ -110,7 +123,12 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.config = cfg
 	p.primary = primaryClient
 	p.revoke = revokeClient
+	p.metrics = metrics
 	p.mtx.Unlock()
+
+	// Stop the previous metrics listener (if any) outside the lock so
+	// shutdown does not hold the plugin mutex.
+	shutdownAll(previousMetrics, nil)
 
 	if l := p.snapshotLogger(); l != nil {
 		l.Info(
@@ -160,13 +178,23 @@ func (p *Plugin) Validate(_ context.Context, req *configv1.ValidateRequest) (*co
 //     recorded, fire a best-effort revoke against it.
 //  7. Hold the stream open until SPIRE cancels the request context.
 func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CARequest, stream upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
-	cfg, primary, revoke, version := p.snapshotState()
+	cfg, primary, revoke, version, metrics := p.snapshotState()
 	if cfg == nil || primary == nil {
 		return status.Error(codes.FailedPrecondition, "plugin is not configured")
 	}
 
+	requestID := newRequestID()
+	startedAt := time.Now()
+	logger := p.snapshotLogger().Named("MintX509CA").With("request_id", requestID)
+
+	var outcome string
+	defer func() {
+		metrics.observeMint(outcome, time.Since(startedAt))
+	}()
+
 	csr, err := x509.ParseCertificateRequest(req.GetCsr())
 	if err != nil {
+		outcome = "csr_invalid"
 		return status.Errorf(codes.InvalidArgument, "parse CSR: %v", err)
 	}
 	trustDomain, err := validateCSR(csr, cfg.AllowedTrustDomains)
@@ -174,22 +202,26 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		// Allowlist failure surfaces as PermissionDenied; signature failures
 		// and other validation issues surface as InvalidArgument.
 		if errors.Is(err, errTrustDomainNotAllowed) {
+			outcome = "trust_domain_denied"
 			return status.Errorf(codes.PermissionDenied, "%v", err)
 		}
+		outcome = "csr_invalid"
 		return status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	logger = logger.With("trust_domain", trustDomain)
 
 	csrPEM := pemFromCSRBytes(req.GetCsr())
 	enroll, err := buildEnrollRequest(cfg, csr, csrPEM, version)
 	if err != nil {
+		outcome = "enroll_build_failed"
 		return status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
 	}
 
-	ctx := stream.Context()
-	logger := p.snapshotLogger().Named("MintX509CA").With("trust_domain", trustDomain)
+	ctx := withRequestID(stream.Context(), requestID)
 
 	result, err := primary.SubmitEnroll(ctx, enroll)
 	if err != nil {
+		outcome = "horizon_error"
 		logger.Error("Horizon enroll submit failed", "error", err)
 		return status.Errorf(codes.Internal, "submit enroll: %v", err)
 	}
@@ -198,16 +230,20 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	case "approved", "completed":
 		// proceed
 	case "pending":
+		outcome = "horizon_pending"
 		return status.Error(codes.FailedPrecondition,
 			"Horizon profile returned status=pending; configure the profile to auto-approve SPIRE enrollment requests")
 	case "denied":
+		outcome = "horizon_denied"
 		return status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
 	default:
+		outcome = "horizon_error"
 		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
 	}
 
 	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM)
 	if err != nil {
+		outcome = "chain_decode_failed"
 		return status.Errorf(codes.Internal, "decode chain: %v", err)
 	}
 	logger.Info(
@@ -227,8 +263,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	p.handleRevokeOnRotate(ctx, cfg, revoke, result.CertificateID, logger)
 
 	if err := stream.Send(resp); err != nil {
+		outcome = "stream_send_failed"
 		return status.Errorf(codes.Internal, "stream send: %v", err)
 	}
+	outcome = "success"
 
 	// Hold the stream open until SPIRE cancels. SPIRE expects the
 	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
@@ -276,10 +314,10 @@ func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, revok
 	}
 }
 
-func (p *Plugin) snapshotState() (*Config, Client, Client, string) {
+func (p *Plugin) snapshotState() (*Config, Client, Client, string, *metricsServer) {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
-	return p.config, p.primary, p.revoke, p.version
+	return p.config, p.primary, p.revoke, p.version, p.metrics
 }
 
 func (p *Plugin) setPreviousCertID(id string) {
@@ -306,6 +344,24 @@ func (p *Plugin) PublishJWTKeyAndSubscribe(*upstreamauthorityv1.PublishJWTKeyReq
 // maintain a local trust bundle.
 func (p *Plugin) SubscribeToLocalBundle(*upstreamauthorityv1.SubscribeToLocalBundleRequest, upstreamauthorityv1.UpstreamAuthority_SubscribeToLocalBundleServer) error {
 	return status.Error(codes.Unimplemented, "the horizon plugin does not maintain a local trust bundle")
+}
+
+// buildClientWithObservability composes the test-friendly hook
+// (newHorizonClient) with the production observability layer. When the hook
+// is the default (newHorizonAPIClient), it is upgraded to the
+// retry-and-metrics-aware constructor so the production HTTP path observes
+// retries and Prometheus counters. Tests that substitute hooks.newHorizonClient
+// retain full control and observe nothing.
+func (p *Plugin) buildClientWithObservability(hcfg *horizon.Configuration, cfg *Config, metrics *metricsServer) (Client, error) {
+	hookFn := p.hooks.newHorizonClient
+	// Address comparison: when the hook still points at the default factory,
+	// upgrade it to the observability-aware variant.
+	defaultPtr := reflect.ValueOf(newHorizonAPIClient).Pointer()
+	hookPtr := reflect.ValueOf(hookFn).Pointer()
+	if hookPtr == defaultPtr {
+		return newHorizonAPIClientWithObservability(hcfg, defaultRetryPolicy(cfg), metrics)
+	}
+	return hookFn(hcfg)
 }
 
 // snapshotLogger returns the current logger under a read lock so callers do

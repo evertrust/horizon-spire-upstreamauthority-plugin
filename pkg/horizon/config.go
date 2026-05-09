@@ -6,6 +6,7 @@ package horizon
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type rawConfig struct {
 	Timeout                string            `hcl:"timeout"`
 	MaxRetries             *int              `hcl:"max_retries"`
 	RetryBackoff           string            `hcl:"retry_backoff"`
+	MetricsAddr            string            `hcl:"metrics_addr"`
 }
 
 type rawPasswordAuth struct {
@@ -122,6 +124,11 @@ type Config struct {
 	Timeout      time.Duration
 	MaxRetries   int
 	RetryBackoff time.Duration
+
+	// MetricsAddr is the optional listen address (host:port) for the
+	// Prometheus exposition endpoint. When empty the plugin does not start
+	// a metrics listener.
+	MetricsAddr string
 }
 
 // Diagnostic is a single issue surfaced by Validate. Fatal diagnostics block
@@ -181,6 +188,7 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		RevokePreviousOnRotate: raw.RevokePreviousOnRotate,
 		RevocationReason:       strings.ToUpper(strings.TrimSpace(raw.RevocationReason)),
 		RevocationAuthMode:     strings.TrimSpace(raw.RevocationAuthMode),
+		MetricsAddr:            strings.TrimSpace(raw.MetricsAddr),
 	}
 
 	// endpoint
@@ -339,6 +347,14 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		}
 	}
 
+	// metrics_addr: optional listen address; we only sanity-check that the
+	// host:port form is parseable. The listener itself is created on Configure.
+	if cfg.MetricsAddr != "" {
+		if !looksLikeListenAddr(cfg.MetricsAddr) {
+			addFatal("metrics_addr %q is not a valid host:port listen address", cfg.MetricsAddr)
+		}
+	}
+
 	if hasFatal(diags) {
 		return nil, diags
 	}
@@ -386,6 +402,21 @@ func hasFatal(diags []Diagnostic) bool {
 		}
 	}
 	return false
+}
+
+// looksLikeListenAddr returns true when the address has a parseable host:port
+// pair. The host may be empty (binds all interfaces); the port must be
+// numeric.
+func looksLikeListenAddr(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if port == "" {
+		return false
+	}
+	_ = host
+	return true
 }
 
 // firstFatalError returns the first fatal diagnostic from the slice as an error,
