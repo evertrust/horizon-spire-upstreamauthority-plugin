@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"net"
 	"net/url"
 	"testing"
@@ -200,7 +199,3 @@ func TestBuildEnrollRequest(t *testing.T) {
 	require.Equal(t, "prod", req.Labels["environment"])
 }
 
-// suppress unused-package warnings for asn1 - referenced for future signature
-// surgery in TestValidateCSRSignatureFailure if we ever rebuild instead of
-// flipping bytes.
-var _ = asn1.NullBytes

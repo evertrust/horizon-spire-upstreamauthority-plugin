@@ -8,7 +8,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 )
 
@@ -27,10 +26,6 @@ const (
 	roleIntermediateCA = "intermediate-ca"
 	issuedByPlugin     = "horizon-spire-upstreamauthority-plugin"
 )
-
-// errNoTrustDomain is returned when the CSR has no SPIFFE-style URI SAN and
-// the configured `dn_strategy` cannot extract one for the labels.
-var errNoTrustDomain = errors.New("CSR has no SPIFFE URI SAN to derive a trust domain")
 
 // extractTrustDomain returns the trust domain extracted from the first SPIFFE
 // URI SAN on the CSR. The empty string and a nil error are returned when the
@@ -238,11 +233,3 @@ func validateCSR(csr *x509.CertificateRequest, allowlist []string) (string, erro
 	return td, nil
 }
 
-// safeURLString returns a non-nil-safe stringification for *url.URL fields so
-// log lines do not panic on malformed CSR contents.
-func safeURLString(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	return u.String()
-}

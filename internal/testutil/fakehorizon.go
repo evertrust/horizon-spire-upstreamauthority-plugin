@@ -208,7 +208,7 @@ func (f *FakeHorizon) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *FakeHorizon) handleTC(w http.ResponseWriter, r *http.Request) {
+func (f *FakeHorizon) handleTC(w http.ResponseWriter, _ *http.Request) {
 	f.mtx.Lock()
 	f.tcCalls++
 	status := f.TCStatusCode
