@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +78,7 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		return nil, errSkip
 	}
 
-	hrzVersion := envOrDefault("HRZ_VERSION", "2.9.0")
+	hrzVersion := envOrDefault("HRZ_VERSION", "2.8.0")
 	mongoVersion := envOrDefault("MONGO_VERSION", "7.0")
 
 	netResource, err := network.New(ctx)
@@ -99,8 +100,15 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 	}
 
 	hrzName := fmt.Sprintf("horizon-%d", time.Now().UnixNano())
-	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(ctx, mongo), netResource.Name)
+	extraEnv, err := loadHorizonEnvFile(hrzVersion)
 	if err != nil {
+		_ = mongo.Terminate(ctx)
+		cleanupNet()
+		return nil, fmt.Errorf("horizon: load .env: %w", err)
+	}
+	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(ctx, mongo), netResource.Name, extraEnv)
+	if err != nil {
+		dumpHorizonLogs(ctx, t, horizon)
 		_ = mongo.Terminate(ctx)
 		cleanupNet()
 		return nil, fmt.Errorf("horizon: %w", err)
@@ -149,6 +157,17 @@ func (h *HorizonInstance) Down(ctx context.Context) {
 // without Horizon credentials.
 var errSkip = errors.New("e2e prerequisites missing: set HORIZON_LICENSE")
 
+// majorVersion returns the "MAJOR.MINOR" prefix of a SemVer-shaped version
+// string. Returns an error when version contains fewer than two
+// dot-separated segments to avoid panicking on a malformed HRZ_VERSION env.
+func majorVersion(version string) (string, error) {
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("version %q must be in MAJOR.MINOR[.PATCH] form", version)
+	}
+	return parts[0] + "." + parts[1], nil
+}
+
 func envOrDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -193,7 +212,10 @@ func mongoInternalCS(ctx context.Context, mongo testcontainers.Container) string
 
 func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) error {
 	t.Helper()
-	major := strings.Join(strings.Split(version, ".")[:2], ".")
+	major, err := majorVersion(version)
+	if err != nil {
+		return err
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -228,29 +250,64 @@ func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) e
 	return g.Wait()
 }
 
-func startHorizon(ctx context.Context, name, version, license, mongoCS, networkName string) (testcontainers.Container, error) {
+func startHorizon(ctx context.Context, name, version, license, mongoCS, networkName string, extraEnv map[string]string) (testcontainers.Container, error) {
+	env := map[string]string{
+		// LICENSE is the Horizon container env key for the license value.
+		// Do not log the `license` variable; GitHub Actions redacts the
+		// raw secret string but a derived value would not be redacted.
+		"LICENSE":                 license,
+		"MONGODB_URI":             mongoCS,
+		"APPLICATION_SECRET":      "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
+		"EVENT_SEAL_SECRET":       "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
+		"HOSTS_ALLOWED.0":         ".",
+		"HTTP_CERTIFICATE_HEADER": "SSL_CLIENT_CERT",
+		"ACME_URL_SCHEME":         "http",
+	}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
 	req := testcontainers.ContainerRequest{
 		Name:       name,
 		Image:      "quay.io/evertrust/horizon:" + version,
 		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
 		Networks:   []string{networkName},
-		Env: map[string]string{
-			// LICENSE is the Horizon container env key for the license value.
-			// Do not log the `license` variable; GitHub Actions redacts the
-			// raw secret string but a derived value would not be redacted.
-			"LICENSE":                 license,
-			"MONGODB_URI":             mongoCS,
-			"APPLICATION_SECRET":      "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
-			"EVENT_SEAL_SECRET":       "arandomsecretthatisverylongotherwiseplaywillnotbehappy", // #nosec G101 -- ephemeral test container secret
-			"HOSTS_ALLOWED.0":         ".",
-			"HTTP_CERTIFICATE_HEADER": "SSL_CLIENT_CERT",
-			"ACME_URL_SCHEME":         "http",
-		},
+		Env:        env,
 	}
 	return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
 		Started:          true,
 	})
+}
+
+// loadHorizonEnvFile reads fixtures/horizon_conf/<major>/.env (KEY=VALUE per
+// line, blanks and # comments ignored) and returns the parsed map. Missing
+// file returns an empty map without error so older fixtures still work.
+func loadHorizonEnvFile(version string) (map[string]string, error) {
+	major, err := majorVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join("fixtures", "horizon_conf", major, ".env")
+	b, err := os.ReadFile(path) // #nosec G304 -- controlled fixture path
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out, nil
 }
 
 func startNginx(ctx context.Context, horizonName, networkName string) (testcontainers.Container, string, error) {
@@ -260,14 +317,25 @@ func startNginx(ctx context.Context, horizonName, networkName string) (testconta
 		WaitingFor:   wait.ForListeningPort("80/tcp").WithStartupTimeout(30 * time.Second),
 		Networks:     []string{networkName},
 		Env: map[string]string{
-			"HORIZON_HOST": horizonName,
-			"HORIZON_PORT": "9000",
+			"HORIZON_HOST":              horizonName,
+			"HORIZON_PORT":              "9000",
+			"NGINX_ENVSUBST_OUTPUT_DIR": "/etc/nginx",
 		},
 		Files: []testcontainers.ContainerFile{
 			{
 				HostFilePath:      filepath.Join("etc", "nginx", "templates", "nginx.conf.template"),
 				ContainerFilePath: "/etc/nginx/templates/nginx.conf.template",
 				FileMode:          0o644,
+			},
+			{
+				HostFilePath:      filepath.Join("etc", "ssl", "chain.pem"),
+				ContainerFilePath: "/var/ssl/chain.pem",
+				FileMode:          0o644,
+			},
+			{
+				HostFilePath:      filepath.Join("etc", "ssl", "key.pem"),
+				ContainerFilePath: "/var/ssl/key.pem",
+				FileMode:          0o600,
 			},
 		},
 	}
@@ -293,3 +361,29 @@ func startNginx(ctx context.Context, horizonName, networkName string) (testconta
 
 // IsSkip reports whether err signals missing e2e prerequisites.
 func IsSkip(err error) bool { return errors.Is(err, errSkip) }
+
+// DumpHorizonLogs streams the horizon container's stdout/stderr to the test
+// log. Exported so tests can call it on mint failure as well as startup.
+func DumpHorizonLogs(ctx context.Context, t *testing.T, c testcontainers.Container) {
+	dumpHorizonLogs(ctx, t, c)
+}
+
+// dumpHorizonLogs streams the horizon container's stdout/stderr to the test
+// log on startup failure. Best-effort, errors are ignored.
+func dumpHorizonLogs(ctx context.Context, t *testing.T, c testcontainers.Container) {
+	if c == nil {
+		return
+	}
+	rc, err := c.Logs(ctx)
+	if err != nil {
+		t.Logf("horizon logs unavailable: %v", err)
+		return
+	}
+	defer func() { _ = rc.Close() }()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Logf("horizon logs read error: %v", err)
+		return
+	}
+	t.Logf("horizon container logs:\n%s", string(b))
+}
