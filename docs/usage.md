@@ -18,7 +18,7 @@ This document covers every field accepted by the Horizon SPIRE UpstreamAuthority
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
 | `dn_strategy`               | string   | no       | One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. Picks a single CN-equivalent value from the SPIRE-supplied CSR. |
 | `dn_template`               | string   | no       | RFC 4514-style DN template. When present, overrides `dn_strategy` and applies as-is. A non-standard `dn_strategy` value (anything other than `cn`, `dns`, `uri`, `ip`) cannot be combined with a non-empty `dn_template`. |
-| `labels`                    | map      | no       | Operator-supplied Horizon labels merged with the plugin's built-ins.                                                                  |
+| `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
 | `revocation_reason`         | string   | yes when revoking | Horizon revocation reason. One of `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`. |
