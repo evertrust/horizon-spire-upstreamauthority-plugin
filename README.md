@@ -4,7 +4,7 @@
 [![Security scan](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/actions/workflows/scan.yml/badge.svg)](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/actions/workflows/scan.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-A SPIRE Server [`UpstreamAuthority`](https://github.com/spiffe/spire/blob/main/doc/spire_server.md#upstream-authority-plugins) plugin that delegates X.509 SVID intermediate CA issuance to [Evertrust Horizon](https://www.evertrust.fr/horizon/), the Evertrust Certificate Lifecycle Management (CLM) platform.
+A SPIRE Server [`UpstreamAuthority`](https://github.com/spiffe/spire/blob/main/doc/spire_server.md#upstream-authority-plugins) plugin that delegates X.509 SVID intermediate CA issuance to [Evertrust Horizon](https://www.evertrust.io/horizon/), the Evertrust Certificate Lifecycle Management (CLM) platform.
 
 ## What it does
 
