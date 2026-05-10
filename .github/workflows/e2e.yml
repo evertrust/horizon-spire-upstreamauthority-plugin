@@ -1,7 +1,12 @@
 name: E2E
 
+# Triggered manually via the Actions UI. An org-level ruleset may also force
+# this workflow to evaluate on push; the noop job below guarantees that at
+# least one job completes so GitHub does not emit a "No jobs were run"
+# notification email when HORIZON_LICENSE is not configured.
 on:
   workflow_dispatch:
+  push:
 
 permissions:
   contents: read
@@ -11,6 +16,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  noop:
+    name: E2E skipped (no HORIZON_LICENSE)
+    runs-on: ubuntu-latest
+    if: ${{ secrets.HORIZON_LICENSE == '' }}
+    steps:
+      - run: echo "Skipping E2E. HORIZON_LICENSE is not set; this run is a no-op so the workflow does not appear to fail or emit notification noise."
+
   e2e:
     name: E2E (Horizon container)
     runs-on: ubuntu-latest
