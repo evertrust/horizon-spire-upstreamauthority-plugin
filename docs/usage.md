@@ -49,18 +49,29 @@ PEM-encoded files. Both required. The plugin presents the certificate during the
 
 Revocation requests reuse the same authenticated identity as issuance. The plugin does not hold the private key of the SPIRE intermediate it asks Horizon to issue, so a JWT proof-of-possession revocation channel is not feasible.
 
-## Built-in labels
+## Label templates
 
-Every issued intermediate carries the following Horizon labels in addition to anything supplied via `labels = {}`:
+The plugin exposes the following runtime values that operator label templates can reference via `${spire.<key>}` substitution. The plugin no longer injects any Horizon labels of its own; operators decide which Horizon labels to populate, with what.
 
-| Label                 | Value                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------- |
-| `spire.trust_domain`  | The trust domain extracted from the CSR's SPIFFE URI SAN. Empty when the CSR has none.      |
-| `spire.spire_role`    | Always `intermediate-ca`.                                                                    |
-| `spire.issued_by`     | Always `horizon-spire-upstreamauthority-plugin`.                                             |
-| `spire.plugin_version`| Build-time `-ldflags -X main.version=...` string. `dev` for unbuilt/local dev binaries.      |
+| Variable                 | Value                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `${spire.trust_domain}`  | The trust domain extracted from the CSR's SPIFFE URI SAN. Omitted when the CSR has none.    |
+| `${spire.spire_role}`    | Always `intermediate-ca`.                                                                    |
+| `${spire.issued_by}`     | Always `horizon-spire-upstreamauthority-plugin`.                                             |
+| `${spire.plugin_version}`| Build-time `-ldflags -X main.version=...` string. Omitted when the binary has no version.    |
 
-Operator-supplied labels with the reserved keys above are overridden by the built-ins.
+Example:
+
+```hcl
+labels = {
+  environment   = "production"
+  trust_domain  = "${spire.trust_domain}"
+  managed_by    = "${spire.issued_by}"
+  spire_version = "${spire.plugin_version}"
+}
+```
+
+Unknown references (`${spire.something_undefined}`) are fatal at mint time so misconfigured templates fail fast instead of silently producing empty labels.
 
 ## Metrics
 
