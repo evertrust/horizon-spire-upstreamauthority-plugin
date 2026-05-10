@@ -226,8 +226,8 @@ func TestBuildEnrollRequest(t *testing.T) {
 		ContactEmail: "platform@example.com",
 		DNStrategy:   "cn",
 		Labels: map[string]string{
-			"environment":   "prod",
-			"trust_domain":  "${spire.trust_domain}",
+			"environment":    "prod",
+			"trust_domain":   "${spire.trust_domain}",
 			"plugin_version": "${spire.plugin_version}",
 		},
 	}

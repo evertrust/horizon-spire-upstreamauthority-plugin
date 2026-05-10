@@ -305,7 +305,10 @@ func loadHorizonEnvFile(version string) (map[string]string, error) {
 		if !ok {
 			continue
 		}
-		out[strings.TrimSpace(k)] = v
+		// Trim CR/LF on the value so a CRLF-terminated .env (Windows
+		// authored, or copied through a CRLF-translating shell) does not
+		// inject a stray \r into Horizon's container env.
+		out[strings.TrimSpace(k)] = strings.TrimRight(v, "\r\n")
 	}
 	return out, nil
 }
