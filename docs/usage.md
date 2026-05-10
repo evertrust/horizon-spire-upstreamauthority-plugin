@@ -2,6 +2,12 @@
 
 This document covers every field accepted by the Horizon SPIRE UpstreamAuthority plugin. The plugin is loaded by SPIRE Server via an `UpstreamAuthority "horizon"` block whose `plugin_data` is HCL.
 
+## Scope
+
+The plugin's only job is to obtain (and optionally revoke) the **SPIRE intermediate CA** through Horizon. SPIRE Server signs every X.509 SVID locally with that intermediate's private key — workload SVIDs are never submitted to Horizon and never appear in the Horizon UI.
+
+Configuration in this document therefore controls the intermediate CA lifecycle (which Horizon profile mints it, what labels it carries, how rotation and revocation behave). It does not affect SVID signing, validity, or selectors — those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
+
 ## Top-level fields
 
 | Field                       | Type     | Required | Description                                                                                                                          |

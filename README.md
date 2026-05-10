@@ -8,9 +8,57 @@ A SPIRE Server [`UpstreamAuthority`](https://github.com/spiffe/spire/blob/main/d
 
 ## What it does
 
-When SPIRE Server needs to mint or rotate its X.509 signing intermediate, the plugin submits the supplied CSR to a Horizon WebRA enrollment workflow. Horizon issues the certificate against an operator-defined profile (which CA, validity, signing algorithm, approval policy) and returns the chain. SPIRE uses the chain as its upstream authority for SVID issuance.
+The plugin obtains a **SPIRE intermediate CA certificate** from Horizon. It does not issue workload SVIDs through Horizon.
 
-The plugin is the SPIFFE-side counterpart to Horizon's broader CLM feature set: it places Horizon in the position of a trust anchor or sub-CA for a SPIFFE deployment, lets workload identity be governed by a Horizon profile, and lets Evertrust customers see and operate SPIRE-issued certificates through the Horizon UI in the same way they operate any other certificate.
+SPIRE Server invokes the plugin only when it needs to mint or rotate its own signing intermediate. The plugin submits the SPIRE-generated CSR to a Horizon WebRA enrollment workflow. Horizon issues the intermediate against an operator-defined profile (which root CA, validity, signing algorithm, approval policy) and returns the certificate chain. SPIRE then uses that intermediate as its upstream authority and signs **every X.509 SVID locally** with the intermediate's private key. Workload SVIDs never traverse Horizon and are never visible in the Horizon UI; only the SPIRE intermediate is.
+
+This places Horizon as a sub-CA for the SPIFFE trust domain: workload identity policy stays in SPIRE, while CA-level governance (key strength, validity, approvals, revocation, audit) stays in Horizon alongside every other certificate in the operator's CLM tenant.
+
+### How a SPIRE intermediate CA is obtained
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SS as SPIRE Server
+    participant P as horizon-spire-upstreamauthority-plugin
+    participant H as Horizon (WebRA)
+
+    Note over SS: Startup or scheduled CA rotation
+    SS->>SS: Generate intermediate key pair + CSR<br/>(SPIFFE URI SAN = trust domain)
+    SS->>P: MintX509CAAndSubscribe(CSR)
+    P->>P: Verify CSR signature<br/>Check trust-domain allowlist<br/>Render labels (${spire.*})
+    P->>H: POST /api/v1/requests/submit<br/>(profile, CSR, labels, owner/team)<br/>X-Api-ID / X-Api-Key  or  mTLS
+    H->>H: Apply WebRA profile<br/>(approval policy, CA selection, validity)
+    H-->>P: Issued intermediate + chain (PEM)
+    P->>H: GET /api/v1/rfc5280/tc<br/>(fetch upstream roots)
+    H-->>P: Trust chain bundle
+    P-->>SS: X509CA { cert, upstream_chain, roots }
+    SS->>SS: Store intermediate key + cert<br/>Trust bundle propagated to agents
+```
+
+### How SVIDs are issued afterward (SPIRE-local, no Horizon involvement)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as Workload
+    participant A as SPIRE Agent
+    participant SS as SPIRE Server
+    participant P as horizon plugin
+    participant H as Horizon
+
+    W->>A: Workload API: FetchX509SVID
+    A->>A: Attest workload (selectors)
+    A->>SS: Request SVID for matching entry
+    SS->>SS: Sign SVID locally with<br/>intermediate CA key from previous flow
+    Note over SS,P: Plugin NOT invoked.<br/>SVID issuance is fully local.
+    SS-->>A: X509-SVID + intermediate chain
+    A-->>W: SVID delivered via Workload API
+
+    rect rgba(200,200,200,0.15)
+        Note over SS,H: Plugin and Horizon are only re-engaged<br/>when the intermediate expires or rotates,<br/>repeating the flow above.
+    end
+```
 
 ## Architecture
 
