@@ -12,9 +12,10 @@ For suspected security issues, do **not** open a public issue; see [SECURITY.md]
 
 Requirements:
 
-- Go 1.23 or newer
+- Go 1.26 or newer (matches `go.mod` directive)
 - `make`
 - Docker (for the optional end-to-end test suite)
+- `mongoimport` from MongoDB Database Tools (only required for the e2e suite)
 
 Get the source:
 
@@ -29,13 +30,17 @@ Useful targets:
 
 | Target          | Description                                      |
 | --------------- | ------------------------------------------------ |
-| `make build`    | Build the plugin binary into `bin/`              |
-| `make test`     | Run unit tests with the race detector            |
-| `make lint`     | Run `golangci-lint`                              |
-| `make vet`      | Run `go vet`                                     |
-| `make coverage` | Generate `coverage.html` and print summary       |
-| `make e2e`      | Run end-to-end tests (requires Docker)           |
-| `make ci`       | Run the full CI pipeline locally                 |
+| `make build`      | Build the plugin binary into `bin/`              |
+| `make test`       | Run unit tests with the race detector            |
+| `make lint`       | Run `golangci-lint`                              |
+| `make vet`        | Run `go vet`                                     |
+| `make tidy`       | `go mod tidy`                                    |
+| `make coverage`   | Generate `coverage.html` and print summary       |
+| `make fuzz`       | Run fuzz targets for FUZZTIME (default 30s)      |
+| `make spire-host` | Run the SPIRE plugin-host conformance smoke test |
+| `make scan`       | Run `gosec` and `govulncheck`                    |
+| `make e2e`        | Run end-to-end tests (requires Docker, see [usage.md](docs/usage.md)) |
+| `make ci`         | `tidy`, `vet`, `lint`, `test`, `scan`            |
 
 ## Pull request workflow
 

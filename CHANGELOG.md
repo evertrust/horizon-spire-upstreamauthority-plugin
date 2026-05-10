@@ -6,9 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-05-09
-
-First open-source release.
+Pre-release validation against a real Horizon environment is in progress; `v0.1.0` will be tagged once that validation succeeds.
 
 ### Added
 
@@ -18,8 +16,8 @@ First open-source release.
 - Optional revoke-on-rotate: best-effort revoke of the previous SPIRE intermediate after a successful rotation, gated on `revoke_previous_on_rotate`.
 - Resilience: configurable HTTP timeout, jittered exponential backoff retries on transient failures (HTTP 5xx, 408, 429, network errors), 4 MiB response body cap.
 - Observability: UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition behind `metrics_addr` with `horizon_spire_mint_total`, `horizon_spire_mint_duration_seconds`, and `horizon_spire_horizon_request_total`.
-- Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin no longer injects built-in labels of its own.
-- Test infrastructure: race-clean unit tests, Go fuzz targets for the parsers, testcontainers-go end-to-end skeleton against a real Horizon instance, SPIRE plugin-host conformance smoke test isolated in a sub-module.
+- Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin does not inject built-in labels of its own.
+- Trust chain fetch via `multipart/form-data` POST to `/api/v1/rfc5280/tc` per the `horizon-go/v2` SDK contract, with a path-parameter GET fallback bounded by a 6 KiB URL-length cap.
+- Test infrastructure: race-clean unit tests, Go fuzz targets for the parsers, testcontainers-go end-to-end harness against a real Horizon `2.8` instance with vendored fixtures, SPIRE plugin-host conformance smoke test isolated in a sub-module.
 
-[Unreleased]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases/tag/v0.1.0
+[Unreleased]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/compare/main...HEAD

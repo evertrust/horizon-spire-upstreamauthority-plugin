@@ -41,7 +41,7 @@ The plugin is the SPIFFE-side counterpart to Horizon's broader CLM feature set: 
 
 ## Quickstart
 
-1. Download a release binary from [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) and copy it to the SPIRE plugin directory.
+1. Until `v0.1.0` is tagged, build from source: `make build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. After tagging, signed release binaries will be published on the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page. Copy the binary to the SPIRE plugin directory.
 2. Compute the SHA-256 checksum of the binary and remember it.
 3. Add the following block to `server.conf`:
 
@@ -70,7 +70,7 @@ Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install s
 
 ## Status
 
-`v0.1.0` is the first tagged release. The plugin is suitable for production deployments after an operator-driven validation against their Horizon environment. See [SECURITY.md](SECURITY.md) for the supported-versions policy.
+`v0.1.0` is in pre-release validation. No tag has been cut yet; build from source while the operator-driven validation against a real Horizon environment completes. See [SECURITY.md](SECURITY.md) for the supported-versions policy.
 
 ## Compatibility matrix
 
@@ -83,7 +83,7 @@ The Go version requirement applies only when building from source. Binary releas
 ## Features
 
 - **WebRA-driven issuance.** Profiles in Horizon control CA selection, validity, signing algorithm, and approval workflow. The plugin does not encode policy.
-- **Two-tier authentication.** Issuance uses local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Optional revocation channel uses a separate JWT proof-of-possession identity for privilege separation.
+- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive. Revocation reuses the issuance identity.
 - **Defense-in-depth at the SPIRE boundary.** CSR signature verification, optional trust-domain allowlist, self-signed-CA verification on the trust anchor.
 - **Optional revoke-on-rotate.** Off by default. When enabled, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation.
 - **Resilience.** Configurable HTTP timeout, jittered exponential backoff for retries, request size cap.
