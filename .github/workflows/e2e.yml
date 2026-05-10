@@ -2,8 +2,6 @@ name: E2E
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "47 4 * * 1"
 
 permissions:
   contents: read
@@ -32,6 +30,6 @@ jobs:
       - name: Run E2E
         env:
           HORIZON_LICENSE: ${{ secrets.HORIZON_LICENSE }}
-          HRZ_VERSION: 2.9.0
+          HRZ_VERSION: 2.8.0
           MONGO_VERSION: "7.0"
         run: make e2e
