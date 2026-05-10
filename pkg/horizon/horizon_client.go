@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -211,21 +212,29 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 	if leafPEM == "" {
 		return nil, errors.New("empty leaf PEM")
 	}
-	body, err := json.Marshal(leafPEM)
+	// Horizon's POST /api/v1/rfc5280/tc expects multipart/form-data with the
+	// leaf PEM under an "x509" form field. The path-parameter GET form
+	// remains available as a fallback when the multipart upload route is
+	// blocked (404 or 405) on a stripped-down deployment.
+	body, contentType, err := buildTrustChainMultipart(leafPEM)
 	if err != nil {
-		return nil, fmt.Errorf("marshal leaf PEM for chain fetch: %w", err)
+		return nil, fmt.Errorf("build trust chain request: %w", err)
 	}
-	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/rfc5280/tc", body)
+	respBytes, err := c.doWithType(ctx, http.MethodPost, "/api/v1/rfc5280/tc", body, contentType)
 	if err != nil {
-		// Fall back to the path-parameter GET form only when the server
-		// signalled the route is unavailable (404 or 405). Any other failure
-		// (network error, TLS error, 5xx) is propagated immediately so the
-		// fallback does not silently mask a real failure.
 		var hse *httpStatusError
 		if !errors.As(err, &hse) || (hse.code != http.StatusNotFound && hse.code != http.StatusMethodNotAllowed) {
 			return nil, err
 		}
-		respBytes, err = c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+url.PathEscape(leafPEM), nil)
+		// GET fallback embeds the URL-encoded PEM in the request line. Cap
+		// at maxChainGETPathBytes so a large leaf certificate cannot produce
+		// a request that proxies (or Horizon itself) silently truncate or
+		// reject with 414. Typical leaf PEMs are well under this bound.
+		escaped := url.PathEscape(leafPEM)
+		if len(escaped) > maxChainGETPathBytes {
+			return nil, fmt.Errorf("trust chain GET fallback path %d bytes exceeds %d byte limit; multipart POST returned %w", len(escaped), maxChainGETPathBytes, err)
+		}
+		respBytes, err = c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+escaped, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -233,18 +242,49 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 	return decodeChainResponse(respBytes)
 }
 
+// maxChainGETPathBytes bounds the URL-encoded PEM length on the GET fallback
+// path. 6 KiB sits comfortably below the typical 8 KiB request-line limit on
+// nginx and similar reverse proxies while leaving room for the route prefix.
+const maxChainGETPathBytes = 6 * 1024
+
+// buildTrustChainMultipart returns the multipart/form-data body and matching
+// Content-Type header (with boundary) for a Horizon /rfc5280/tc upload. The
+// PEM is sent under the "x509" field per the horizon-go SDK contract.
+func buildTrustChainMultipart(leafPEM string) ([]byte, string, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	w, err := mw.CreateFormFile("x509", "leaf.pem")
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := w.Write([]byte(leafPEM)); err != nil {
+		return nil, "", err
+	}
+	if err := mw.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), mw.FormDataContentType(), nil
+}
+
 // do issues an HTTP request, applies default headers, returns the response
 // body, and converts non-2xx status codes into errors. When a retry policy is
 // configured, transient failures are retried with jittered backoff before the
-// error is returned.
+// error is returned. The body is sent with Content-Type application/json
+// when non-empty; callers needing a different Content-Type use doWithType.
 func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	return c.doWithType(ctx, method, path, body, "application/json")
+}
+
+// doWithType is the variant of do that lets the caller pin the Content-Type
+// header (used for multipart/form-data uploads such as /rfc5280/tc).
+func (c *horizonAPIClient) doWithType(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, error) {
 	var (
 		respBody []byte
 		runErr   error
 	)
 	op := func(ctx context.Context) error {
 		var err error
-		respBody, err = c.doOnce(ctx, method, path, body)
+		respBody, err = c.doOnce(ctx, method, path, body, contentType)
 		return err
 	}
 	if c.retry != nil {
@@ -257,7 +297,7 @@ func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []b
 
 // doOnce performs a single HTTP attempt without retries. The metrics layer is
 // updated regardless of retries so each individual attempt is counted.
-func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -269,7 +309,10 @@ func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range c.headers {
 		req.Header.Set(k, v)

@@ -4,7 +4,7 @@
 [![Security scan](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/actions/workflows/scan.yml/badge.svg)](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/actions/workflows/scan.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-A SPIRE Server [`UpstreamAuthority`](https://github.com/spiffe/spire/blob/main/doc/spire_server.md#upstream-authority-plugins) plugin that delegates X.509 SVID intermediate CA issuance to [Evertrust Horizon](https://www.evertrust.fr/horizon/), the Evertrust Certificate Lifecycle Management (CLM) platform.
+A SPIRE Server [`UpstreamAuthority`](https://github.com/spiffe/spire/blob/main/doc/spire_server.md#upstream-authority-plugins) plugin that delegates X.509 SVID intermediate CA issuance to [Evertrust Horizon](https://www.evertrust.io/horizon/), the Evertrust Certificate Lifecycle Management (CLM) platform.
 
 ## What it does
 
@@ -88,7 +88,7 @@ The Go version requirement applies only when building from source. Binary releas
 - **Optional revoke-on-rotate.** Off by default. When enabled, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation.
 - **Resilience.** Configurable HTTP timeout, jittered exponential backoff for retries, request size cap.
 - **Observability.** UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition with mint counter, mint duration histogram, and Horizon request counter.
-- **Horizon-native metadata.** Every issued intermediate carries `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, and `spire.plugin_version` labels for filtering in the Horizon UI.
+- **Horizon-native metadata.** Operator label templates can reference `${spire.trust_domain}`, `${spire.spire_role}`, `${spire.issued_by}`, and `${spire.plugin_version}` to populate Horizon labels with SPIRE-derived values at mint time.
 
 ## Documentation
 

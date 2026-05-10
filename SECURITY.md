@@ -13,8 +13,8 @@ The Horizon SPIRE UpstreamAuthority Plugin follows semantic versioning. Until `v
 
 Please report suspected security vulnerabilities privately to the Evertrust security team:
 
-- Email: `security@evertrust.fr`
-- PGP key: published at https://www.evertrust.fr/.well-known/security.txt
+- Email: `csirt@evertrust.fr`
+- PGP key: published at https://www.evertrust.io/.well-known/security.txt
 
 Include a description of the issue, reproduction steps, the plugin version, the SPIRE Server version, and the impact you observed. Do not open a public GitHub issue for security reports.
 

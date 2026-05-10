@@ -121,16 +121,58 @@ func TestParseDNTemplate(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestMergeLabels(t *testing.T) {
+func TestSpireValues(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Labels: map[string]string{"environment": "prod", labelSpireRole: "operator-override"}}
-	out := mergeLabels(cfg, "example.org", "0.1.0")
-	require.Equal(t, "prod", out["environment"])
-	require.Equal(t, "example.org", out[labelTrustDomain])
-	require.Equal(t, roleIntermediateCA, out[labelSpireRole], "built-in must override operator collision")
-	require.Equal(t, issuedByPlugin, out[labelIssuedBy])
-	require.Equal(t, "0.1.0", out[labelPluginVersion])
+	out := spireValues("example.org", "0.1.0")
+	require.Equal(t, "example.org", out[varTrustDomain])
+	require.Equal(t, roleIntermediateCA, out[varSpireRole])
+	require.Equal(t, issuedByPlugin, out[varIssuedBy])
+	require.Equal(t, "0.1.0", out[varPluginVersion])
+
+	out = spireValues("", "")
+	_, hasTD := out[varTrustDomain]
+	_, hasPV := out[varPluginVersion]
+	require.False(t, hasTD, "empty trust domain must not be exposed")
+	require.False(t, hasPV, "empty plugin version must not be exposed")
+}
+
+func TestExpandLabels(t *testing.T) {
+	t.Parallel()
+
+	vars := map[string]string{
+		varTrustDomain: "example.org",
+		varSpireRole:   roleIntermediateCA,
+	}
+
+	t.Run("substitutes references", func(t *testing.T) {
+		t.Parallel()
+		out, err := expandLabels(map[string]string{
+			"environment": "prod",
+			"trust":       "${spire.trust_domain}",
+			"role":        "spire-${spire.spire_role}",
+		}, vars)
+		require.NoError(t, err)
+		require.Equal(t, "prod", out["environment"])
+		require.Equal(t, "example.org", out["trust"])
+		require.Equal(t, "spire-intermediate-ca", out["role"])
+	})
+
+	t.Run("unknown reference is fatal", func(t *testing.T) {
+		t.Parallel()
+		_, err := expandLabels(map[string]string{
+			"x": "${spire.missing}",
+		}, vars)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "spire.missing")
+	})
+
+	t.Run("nil input returns nil", func(t *testing.T) {
+		t.Parallel()
+		out, err := expandLabels(nil, vars)
+		require.NoError(t, err)
+		require.Nil(t, out)
+	})
 }
 
 func TestValidateCSRAllowlist(t *testing.T) {
@@ -183,7 +225,11 @@ func TestBuildEnrollRequest(t *testing.T) {
 		Team:         "platform",
 		ContactEmail: "platform@example.com",
 		DNStrategy:   "cn",
-		Labels:       map[string]string{"environment": "prod"},
+		Labels: map[string]string{
+			"environment":    "prod",
+			"trust_domain":   "${spire.trust_domain}",
+			"plugin_version": "${spire.plugin_version}",
+		},
 	}
 
 	req, err := buildEnrollRequest(cfg, csr, "----CSR PEM----", "0.1.0")
@@ -194,7 +240,7 @@ func TestBuildEnrollRequest(t *testing.T) {
 	require.Len(t, req.Subject, 1)
 	require.Equal(t, "CN", req.Subject[0].Type)
 	require.Equal(t, "spire-intermediate", req.Subject[0].Value)
-	require.Equal(t, "example.org", req.Labels[labelTrustDomain])
-	require.Equal(t, "0.1.0", req.Labels[labelPluginVersion])
 	require.Equal(t, "prod", req.Labels["environment"])
+	require.Equal(t, "example.org", req.Labels["trust_domain"])
+	require.Equal(t, "0.1.0", req.Labels["plugin_version"])
 }

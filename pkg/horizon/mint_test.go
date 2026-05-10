@@ -141,15 +141,35 @@ func TestMintHappyPath(t *testing.T) {
 	require.Equal(t, 0, fh.RevokeCalls(), "revoke is opt-in")
 	tpl := fh.LastSubmitBody["template"].(map[string]any)
 	require.Contains(t, tpl["csr"].(string), "BEGIN CERTIFICATE REQUEST")
+	_, hasLabels := tpl["labels"]
+	require.False(t, hasLabels, "no operator labels configured: template must omit labels")
+}
+
+func TestMintLabelTemplate(t *testing.T) {
+	t.Parallel()
+
+	p, fh := configurePluginWithFakeHorizon(t, `
+labels = {
+  environment   = "prod"
+  trust_domain  = "${spire.trust_domain}"
+  spire_role    = "${spire.spire_role}"
+  issued_by     = "${spire.issued_by}"
+}
+`)
+	csr := mintCSR(t, "example.org")
+	mintAndDrain(t, p, csr)
+
+	tpl := fh.LastSubmitBody["template"].(map[string]any)
 	labels := tpl["labels"].([]any)
-	gotLabels := map[string]string{}
+	got := map[string]string{}
 	for _, l := range labels {
 		m := l.(map[string]any)
-		gotLabels[m["label"].(string)] = m["value"].(string)
+		got[m["label"].(string)] = m["value"].(string)
 	}
-	require.Equal(t, "example.org", gotLabels[labelTrustDomain])
-	require.Equal(t, roleIntermediateCA, gotLabels[labelSpireRole])
-	require.Equal(t, issuedByPlugin, gotLabels[labelIssuedBy])
+	require.Equal(t, "prod", got["environment"])
+	require.Equal(t, "example.org", got["trust_domain"])
+	require.Equal(t, roleIntermediateCA, got["spire_role"])
+	require.Equal(t, issuedByPlugin, got["issued_by"])
 }
 
 func TestMintRejectsMalformedCSR(t *testing.T) {

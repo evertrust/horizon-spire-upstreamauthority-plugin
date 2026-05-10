@@ -8,24 +8,26 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
-// pluginLabelPrefix is applied to every Horizon label and metadata entry
-// produced by the plugin so operators can filter SPIRE-issued certificates in
-// the Horizon UI.
-const pluginLabelPrefix = "spire."
-
-// builtinLabel keys.
+// SPIRE variable keys exposed to operator label templates as ${spire.<key>}.
+// Operators wire them into Horizon labels via the labels = {} configuration
+// block; the plugin no longer injects any built-in labels of its own.
 const (
-	labelTrustDomain   = pluginLabelPrefix + "trust_domain"
-	labelSpireRole     = pluginLabelPrefix + "spire_role"
-	labelIssuedBy      = pluginLabelPrefix + "issued_by"
-	labelPluginVersion = pluginLabelPrefix + "plugin_version"
+	varTrustDomain   = "spire.trust_domain"
+	varSpireRole     = "spire.spire_role"
+	varIssuedBy      = "spire.issued_by"
+	varPluginVersion = "spire.plugin_version"
 
 	roleIntermediateCA = "intermediate-ca"
 	issuedByPlugin     = "horizon-spire-upstreamauthority-plugin"
 )
+
+// labelRefRE matches ${name} references inside operator-supplied label values.
+// Resolution is performed by expandLabels.
+var labelRefRE = regexp.MustCompile(`\$\{([^}]+)\}`)
 
 // errTrustDomainNotAllowed is returned by validateCSR when the CSR's trust
 // domain is not in the operator-supplied allowlist. Callers use errors.Is to
@@ -76,7 +78,11 @@ func buildEnrollRequest(cfg *Config, csr *x509.CertificateRequest, csrPEM, plugi
 	}
 
 	trustDomain := extractTrustDomain(csr)
-	labels := mergeLabels(cfg, trustDomain, pluginVersion)
+	vars := spireValues(trustDomain, pluginVersion)
+	labels, err := expandLabels(cfg.Labels, vars)
+	if err != nil {
+		return EnrollRequest{}, err
+	}
 
 	return EnrollRequest{
 		Profile:      cfg.Profile,
@@ -197,23 +203,48 @@ func splitDNFields(in string) []string {
 	return fields
 }
 
-// mergeLabels combines operator-supplied labels with the plugin's built-in
-// SPIRE labels. Built-ins take precedence when the operator collides with a
-// reserved key.
-func mergeLabels(cfg *Config, trustDomain, pluginVersion string) map[string]string {
-	out := make(map[string]string, len(cfg.Labels)+4)
-	for k, v := range cfg.Labels {
-		out[k] = v
+// spireValues builds the runtime dictionary of plugin-supplied values that
+// operator label templates can reference via ${spire.<key>}. Empty values are
+// omitted so a reference to a missing variable surfaces as a fatal error in
+// expandLabels rather than producing a silently empty label.
+func spireValues(trustDomain, pluginVersion string) map[string]string {
+	out := map[string]string{
+		varSpireRole: roleIntermediateCA,
+		varIssuedBy:  issuedByPlugin,
 	}
 	if trustDomain != "" {
-		out[labelTrustDomain] = trustDomain
+		out[varTrustDomain] = trustDomain
 	}
-	out[labelSpireRole] = roleIntermediateCA
-	out[labelIssuedBy] = issuedByPlugin
 	if pluginVersion != "" {
-		out[labelPluginVersion] = pluginVersion
+		out[varPluginVersion] = pluginVersion
 	}
 	return out
+}
+
+// expandLabels copies operator-supplied labels with ${name} references in
+// values resolved against vars. Unknown references are reported as a single
+// error so misconfigured templates fail fast instead of silently producing
+// empty label values.
+func expandLabels(in, vars map[string]string) (map[string]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	var unknown []string
+	for k, v := range in {
+		out[k] = labelRefRE.ReplaceAllStringFunc(v, func(match string) string {
+			ref := match[2 : len(match)-1]
+			if val, ok := vars[ref]; ok {
+				return val
+			}
+			unknown = append(unknown, ref)
+			return match
+		})
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown label reference(s): %s", strings.Join(unknown, ", "))
+	}
+	return out, nil
 }
 
 // pemFromCSRBytes wraps raw DER CSR bytes as a PEM block. The mint flow needs

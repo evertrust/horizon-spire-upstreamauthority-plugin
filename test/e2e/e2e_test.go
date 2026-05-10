@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -66,7 +67,14 @@ func TestE2EMintHappyPath(t *testing.T) {
 		t.Skip(err.Error())
 	}
 	require.NoError(t, err)
-	t.Cleanup(func() { hrz.Down(ctx) })
+	t.Cleanup(func() {
+		bg, bgCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer bgCancel()
+		if t.Failed() {
+			DumpHorizonLogs(bg, t, hrz.Horizon)
+		}
+		hrz.Down(bg)
+	})
 
 	plugin := configurePlugin(t, hrz.HTTPURL, "")
 
@@ -80,7 +88,15 @@ func TestE2EMintHappyPath(t *testing.T) {
 		done <- plugin.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
 	}()
 
-	require.Eventually(t, func() bool { return len(stream.snapshot()) == 1 }, time.Minute, 100*time.Millisecond)
+	if !assert.Eventually(t, func() bool { return len(stream.snapshot()) == 1 }, time.Minute, 100*time.Millisecond) {
+		streamCancel()
+		select {
+		case err := <-done:
+			t.Fatalf("MintX509CAAndSubscribe returned without sending a response: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("MintX509CAAndSubscribe timed out without sending a response and goroutine still running")
+		}
+	}
 	streamCancel()
 	require.NoError(t, <-done)
 
@@ -116,7 +132,15 @@ func TestE2EReconfigure(t *testing.T) {
 	go func() {
 		done <- plugin.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
 	}()
-	require.Eventually(t, func() bool { return len(stream.snapshot()) == 1 }, time.Minute, 100*time.Millisecond)
+	if !assert.Eventually(t, func() bool { return len(stream.snapshot()) == 1 }, time.Minute, 100*time.Millisecond) {
+		streamCancel()
+		select {
+		case err := <-done:
+			t.Fatalf("MintX509CAAndSubscribe returned without sending a response: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("MintX509CAAndSubscribe timed out and goroutine still running")
+		}
+	}
 	streamCancel()
 	require.NoError(t, <-done)
 }
@@ -126,12 +150,25 @@ func TestE2EReconfigure(t *testing.T) {
 func configurePlugin(t *testing.T, endpoint, extra string) *horizon.Plugin {
 	t.Helper()
 	p := horizon.New()
-	p.SetLogger(hclog.NewNullLogger())
+	p.SetLogger(hclog.New(&hclog.LoggerOptions{
+		Name:   "horizon-plugin",
+		Level:  hclog.Trace,
+		Output: testWriter{t},
+	}))
 	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{
 		HclConfiguration: pluginHCL(endpoint, extra),
 	})
 	require.NoError(t, err)
 	return p
+}
+
+// testWriter routes plugin log lines to the test runner so they appear
+// when -v is set or when the test fails.
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.t.Logf("%s", p)
+	return len(p), nil
 }
 
 func pluginHCL(endpoint, extra string) string {
