@@ -23,16 +23,100 @@ import (
 // runaway server cannot exhaust plugin memory.
 const maxHorizonResponseBytes = 4 << 20 // 4 MiB
 
+// horizonErrorBodyFieldMax caps the length of each field copied out of a
+// Horizon JSON error envelope into an httpStatusError. The cap keeps log
+// lines bounded even if a misbehaving Horizon instance returns very long
+// values.
+const horizonErrorBodyFieldMax = 512
+
+// horizonErrorEnvelope is the structured error shape Horizon returns on
+// 4xx/5xx for WebRA endpoints, for example:
+//
+//	{"error":"REQ-002","message":"Invalid Request","title":"Invalid Request",
+//	 "detail":"SAN Element: 'URI' must have at least 1 value(s), found 0",
+//	 "status":400}
+//
+// Only these named fields are extracted; the raw body is never copied
+// verbatim into errors or logs.
+type horizonErrorEnvelope struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+	Title   string `json:"title"`
+	Detail  string `json:"detail"`
+}
+
 // httpStatusError carries the HTTP status code from a non-2xx Horizon
-// response. The body is intentionally not retained.
+// response plus, when Horizon returns a recognised JSON error envelope,
+// the structured fields from it. The raw response body is never retained;
+// only the known envelope fields are copied, each truncated at
+// horizonErrorBodyFieldMax bytes.
 type httpStatusError struct {
-	method string
-	path   string
-	code   int
+	method    string
+	path      string
+	code      int
+	errorCode string
+	message   string
+	title     string
+	detail    string
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("horizon %s %s returned HTTP %d", e.method, e.path, e.code)
+	base := fmt.Sprintf("horizon %s %s returned HTTP %d", e.method, e.path, e.code)
+	suffix := e.envelopeSuffix()
+	if suffix == "" {
+		return base
+	}
+	return base + ": " + suffix
+}
+
+// envelopeSuffix returns the human-readable portion of the structured
+// Horizon error fields. Empty when no envelope was parsed.
+func (e *httpStatusError) envelopeSuffix() string {
+	var parts []string
+	if e.errorCode != "" {
+		parts = append(parts, e.errorCode)
+	}
+	switch {
+	case e.detail != "":
+		parts = append(parts, e.detail)
+	case e.message != "":
+		parts = append(parts, e.message)
+	case e.title != "":
+		parts = append(parts, e.title)
+	}
+	return strings.Join(parts, ": ")
+}
+
+// parseHorizonErrorEnvelope attempts to decode the body as a Horizon JSON
+// error envelope and copy the named fields onto e, each truncated at
+// horizonErrorBodyFieldMax bytes. Bodies that are not JSON, that exceed
+// 64 KiB, or that decode but contain none of the expected fields leave e
+// unchanged so the error degrades to "HTTP <code>" only.
+func (e *httpStatusError) parseHorizonErrorEnvelope(body []byte) {
+	const maxJSONBytes = 64 << 10
+	if len(body) == 0 || len(body) > maxJSONBytes {
+		return
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return
+	}
+	var env horizonErrorEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return
+	}
+	e.errorCode = truncateField(env.Error)
+	e.message = truncateField(env.Message)
+	e.title = truncateField(env.Title)
+	e.detail = truncateField(env.Detail)
+}
+
+func truncateField(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > horizonErrorBodyFieldMax {
+		return s[:horizonErrorBodyFieldMax] + "...(truncated)"
+	}
+	return s
 }
 
 // EnrollRequest is the plugin-internal request shape for issuing a SPIRE
@@ -338,10 +422,14 @@ func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body
 	}
 	c.observeRequest(path, statusLabel(resp.StatusCode))
 	if resp.StatusCode >= 400 {
-		// Surface a redacted error carrying the HTTP status code only. The
-		// raw body is discarded so a misformed config or upstream error
-		// message cannot echo field values back into SPIRE logs.
-		return nil, &httpStatusError{method: method, path: path, code: resp.StatusCode}
+		// Surface a structured error carrying the HTTP status code plus,
+		// when Horizon returned a recognised JSON error envelope, only its
+		// named fields (error/message/title/detail). The raw body is never
+		// copied verbatim; each field is truncated so an upstream cannot
+		// flood SPIRE logs through this channel.
+		hse := &httpStatusError{method: method, path: path, code: resp.StatusCode}
+		hse.parseHorizonErrorEnvelope(respBody)
+		return nil, hse
 	}
 	return respBody, nil
 }
