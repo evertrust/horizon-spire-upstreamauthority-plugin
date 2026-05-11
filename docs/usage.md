@@ -4,9 +4,9 @@ This document covers every field accepted by the Horizon SPIRE UpstreamAuthority
 
 ## Scope
 
-The plugin's only job is to obtain (and optionally revoke) the **SPIRE intermediate CA** through Horizon. SPIRE Server signs every X.509 SVID locally with that intermediate's private key — workload SVIDs are never submitted to Horizon and never appear in the Horizon UI.
+The plugin's only job is to obtain (and optionally revoke) the **SPIRE intermediate CA** through Horizon. SPIRE Server signs every X.509 SVID locally with that intermediate's private key. Workload SVIDs are never submitted to Horizon and never appear in the Horizon UI.
 
-Configuration in this document therefore controls the intermediate CA lifecycle (which Horizon profile mints it, what labels it carries, how rotation and revocation behave). It does not affect SVID signing, validity, or selectors — those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
+Configuration in this document therefore controls the intermediate CA lifecycle (which Horizon profile mints it, what labels it carries, how rotation and revocation behave). It does not affect SVID signing, validity, or selectors. Those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
 
 ## Top-level fields
 
@@ -23,7 +23,7 @@ Configuration in this document therefore controls the intermediate CA lifecycle 
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
 | `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
-| `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`** — when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
+| `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
@@ -59,7 +59,7 @@ Revocation requests reuse the same authenticated identity as issuance. The plugi
 
 The Horizon WebRA enrollment request needs a Subject DN for the issued intermediate. The CSR that SPIRE Server produces typically carries a SPIFFE URI SAN but no Subject CN, so the plugin builds the DN from configuration. Two mutually-exclusive mechanisms exist; **`dn_template` always wins when both are present.**
 
-### Precedence — there is no merge
+### Precedence: there is no merge
 
 ```
 if dn_template != "":
@@ -70,7 +70,7 @@ else:
 
 The two fields do not compose. The CN written in `dn_template` is not overridden by `dn_strategy`, and a value picked by `dn_strategy` is not appended to a template. Pick one mechanism per deployment.
 
-The plugin rejects the combination `dn_template` + custom-literal `dn_strategy` (any string outside `cn`/`dns`/`uri`/`ip`) at Configure time, because that pairing is ambiguous and almost always a misconfiguration. Standard `dn_strategy` values combined with a non-empty `dn_template` are accepted but the strategy is silently ignored — the template alone determines the DN.
+The plugin rejects the combination `dn_template` + custom-literal `dn_strategy` (any string outside `cn`/`dns`/`uri`/`ip`) at Configure time, because that pairing is ambiguous and almost always a misconfiguration. Standard `dn_strategy` values combined with a non-empty `dn_template` are accepted but the strategy is silently ignored; the template alone determines the DN.
 
 ### `dn_strategy` (default mechanism)
 
@@ -118,7 +118,7 @@ Rules:
 | You want a multi-element DN (CN + O + OU + …)                             | `dn_template`                                      |
 | You want CN from CSR **and** extra O/OU elements                          | Not supported. Pre-render the DN string yourself or template it Horizon-side. |
 
-The last row is the single biggest source of confusion. If you set `dn_template = "CN=fallback,O=Evertrust"` hoping that `dn_strategy = "uri"` will swap the CN in, you will get `CN=fallback,O=Evertrust` — the SPIFFE URI is never read.
+The last row is the single biggest source of confusion. If you set `dn_template = "CN=fallback,O=Evertrust"` hoping that `dn_strategy = "uri"` will swap the CN in, you will get `CN=fallback,O=Evertrust`. The SPIFFE URI is never read.
 
 ## Label templates
 
