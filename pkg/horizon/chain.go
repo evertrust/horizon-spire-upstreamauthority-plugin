@@ -40,7 +40,7 @@ func parseChain(leafBlob string, chainBlobs []string) (*x509.Certificate, []*x50
 	for i, b := range chainBlobs {
 		c, err := decodeOne(b)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("decode chain entry %d: %w", i, err)
+			return nil, nil, nil, fmt.Errorf("entry %d: %w", i, err)
 		}
 		chain = append(chain, c)
 	}
