@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	horizon "github.com/evertrust/horizon-go/v2"
 )
@@ -105,18 +106,44 @@ func (e *httpStatusError) parseHorizonErrorEnvelope(body []byte) {
 	if err := json.Unmarshal(trimmed, &env); err != nil {
 		return
 	}
-	e.errorCode = truncateField(env.Error)
-	e.message = truncateField(env.Message)
-	e.title = truncateField(env.Title)
-	e.detail = truncateField(env.Detail)
+	e.errorCode = sanitizeField(env.Error)
+	e.message = sanitizeField(env.Message)
+	e.title = sanitizeField(env.Title)
+	e.detail = sanitizeField(env.Detail)
 }
 
-func truncateField(s string) string {
+// sanitizeField makes an envelope field value safe to embed in operator-facing
+// log lines. It strips ASCII control characters (which would let an upstream
+// inject newlines or ANSI escapes), enforces valid UTF-8, and caps the result
+// at horizonErrorBodyFieldMax bytes without splitting a multi-byte rune.
+func sanitizeField(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > horizonErrorBodyFieldMax {
-		return s[:horizonErrorBodyFieldMax] + "...(truncated)"
+	if s == "" {
+		return ""
 	}
-	return s
+	// Replace ASCII control characters (0x00-0x1f and 0x7f) with a space so a
+	// malicious or misconfigured upstream cannot smuggle newlines, carriage
+	// returns, or ANSI escape sequences into SPIRE logs through this channel.
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	// Drop any byte that is not part of a valid UTF-8 sequence so log sinks
+	// and SIEM parsers do not have to cope with mojibake.
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) <= horizonErrorBodyFieldMax {
+		return s
+	}
+	// Truncate on a rune boundary so the result remains valid UTF-8.
+	cut := horizonErrorBodyFieldMax
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(truncated)"
 }
 
 // EnrollRequest is the plugin-internal request shape for issuing a SPIRE
