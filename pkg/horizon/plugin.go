@@ -209,7 +209,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	if err != nil {
 		outcome = "horizon_error"
 		logger.Error("Horizon enroll submit failed", "error", err)
-		return status.Errorf(codes.Internal, "submit enroll: %v", err)
+		// SubmitEnroll already prefixes its error with "submit enroll:";
+		// re-wrapping here would produce "submit enroll: submit enroll: ..."
+		// in SPIRE Server logs.
+		return status.Errorf(codes.Internal, "%v", err)
 	}
 
 	switch result.Status {
