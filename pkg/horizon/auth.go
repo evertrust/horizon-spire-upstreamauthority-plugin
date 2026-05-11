@@ -32,12 +32,12 @@ func buildPrimaryAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuratio
 	case cfg.CertAuth != nil:
 		tlsCert, err := loadKeyPair(cfg.CertAuth.ClientCertPath, cfg.CertAuth.ClientKeyPath, readFile)
 		if err != nil {
-			return nil, fmt.Errorf("primary cert_auth: %w", err)
+			return nil, fmt.Errorf("cert_auth: %w", err)
 		}
 		hcfg.SetCertAuth(tlsCert)
 	default:
 		// parseConfig already rejects this; defense in depth.
-		return nil, errors.New("primary auth: neither password_auth nor cert_auth is set")
+		return nil, errors.New("neither password_auth nor cert_auth is set")
 	}
 
 	return hcfg, nil
