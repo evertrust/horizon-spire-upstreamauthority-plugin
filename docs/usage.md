@@ -22,8 +22,8 @@ Configuration in this document therefore controls the intermediate CA lifecycle 
 | `owner`                     | string   | no       | Horizon Owner element applied to every issued intermediate.                                                                          |
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
-| `dn_strategy`               | string   | no       | One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. Picks a single CN-equivalent value from the SPIRE-supplied CSR. |
-| `dn_template`               | string   | no       | RFC 4514-style DN template. When present, overrides `dn_strategy` and applies as-is. A non-standard `dn_strategy` value (anything other than `cn`, `dns`, `uri`, `ip`) cannot be combined with a non-empty `dn_template`. |
+| `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
+| `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`** — when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
@@ -54,6 +54,71 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake.
 
 Revocation requests reuse the same authenticated identity as issuance. The plugin does not hold the private key of the SPIRE intermediate it asks Horizon to issue, so a JWT proof-of-possession revocation channel is not feasible.
+
+## Subject DN
+
+The Horizon WebRA enrollment request needs a Subject DN for the issued intermediate. The CSR that SPIRE Server produces typically carries a SPIFFE URI SAN but no Subject CN, so the plugin builds the DN from configuration. Two mutually-exclusive mechanisms exist; **`dn_template` always wins when both are present.**
+
+### Precedence — there is no merge
+
+```
+if dn_template != "":
+    DN = parse(dn_template)        # dn_strategy is NOT consulted
+else:
+    DN = CN = pickFromCSR(dn_strategy)
+```
+
+The two fields do not compose. The CN written in `dn_template` is not overridden by `dn_strategy`, and a value picked by `dn_strategy` is not appended to a template. Pick one mechanism per deployment.
+
+The plugin rejects the combination `dn_template` + custom-literal `dn_strategy` (any string outside `cn`/`dns`/`uri`/`ip`) at Configure time, because that pairing is ambiguous and almost always a misconfiguration. Standard `dn_strategy` values combined with a non-empty `dn_template` are accepted but the strategy is silently ignored — the template alone determines the DN.
+
+### `dn_strategy` (default mechanism)
+
+Builds a single-element DN of the form `CN=<value>` where the value comes from the CSR or from a fixed literal.
+
+| Value           | CN comes from                              | Fails when                   |
+| --------------- | ------------------------------------------ | ---------------------------- |
+| `cn`            | `csr.Subject.CommonName`                   | never; empty CN → no DN sent, Horizon profile decides |
+| `dns`           | First DNS SAN in the CSR                   | CSR has no DNS SANs          |
+| `uri` (default) | First URI SAN (the SPIFFE URI)             | CSR has no URI SANs          |
+| `ip`            | First IP SAN, stringified                  | CSR has no IP SANs           |
+| any other text  | The literal string itself, used verbatim   | never                        |
+
+`uri` is the default because SPIRE-generated intermediate CSRs always carry the trust-domain SPIFFE URI as a URI SAN.
+
+### `dn_template` (override mechanism)
+
+A comma-separated RFC 4514 DN string. Each entry is `TYPE=VALUE`. The plugin parses it, assigns implicit per-type indices (`cn.1`, `o.1`, `ou.1`, `ou.2`, …), and sends those as Horizon Subject elements.
+
+```hcl
+dn_template = "CN=spire-intermediate,O=Evertrust,OU=Platform"
+```
+
+Produces:
+
+```
+cn.1 = "spire-intermediate"
+o.1  = "Evertrust"
+ou.1 = "Platform"
+```
+
+Rules:
+- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme`.
+- Leading and trailing whitespace around each entry is trimmed.
+- Empty entries are skipped silently; an entry with no `=` or with an empty TYPE/VALUE is a fatal parse error.
+- Unicode is preserved (UTF-8). Invalid UTF-8 bytes are replaced with U+FFFD before being sent to Horizon.
+
+### Choosing between them
+
+| Situation                                                                 | Use                                                |
+| ------------------------------------------------------------------------- | -------------------------------------------------- |
+| Horizon profile fully templates the DN itself                             | Leave both empty; the default `uri` is harmless    |
+| You want CN to be the SPIFFE URI / DNS / IP from the CSR                  | `dn_strategy = "uri"` (or `dns` / `ip` / `cn`)     |
+| You want a fixed CN regardless of CSR content                             | `dn_strategy = "spire-intermediate-prod"`          |
+| You want a multi-element DN (CN + O + OU + …)                             | `dn_template`                                      |
+| You want CN from CSR **and** extra O/OU elements                          | Not supported. Pre-render the DN string yourself or template it Horizon-side. |
+
+The last row is the single biggest source of confusion. If you set `dn_template = "CN=fallback,O=Evertrust"` hoping that `dn_strategy = "uri"` will swap the CN in, you will get `CN=fallback,O=Evertrust` — the SPIFFE URI is never read.
 
 ## Label templates
 
