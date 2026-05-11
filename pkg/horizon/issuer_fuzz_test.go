@@ -3,7 +3,10 @@
 
 package horizon
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+)
 
 // FuzzParseDNTemplate explores arbitrary DN template inputs to ensure
 // parseDNTemplate either returns a valid SubjectElement slice or a clean
@@ -51,17 +54,18 @@ func FuzzSplitDNFields(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, in string) {
 		fields := splitDNFields(in)
-		// Concatenated fields plus separators must not exceed the input
-		// length; this is a weak sanity check that catches duplicate
-		// emission bugs without overconstraining the helper.
+		// Compare rune counts, not byte counts: splitDNFields iterates the
+		// input with `for _, r := range in`, which decodes invalid UTF-8
+		// bytes into U+FFFD (3 bytes) before WriteRune re-encodes them.
+		// A byte-length invariant would falsely flag that legitimate
+		// behaviour. The semantic property we want is: every input rune
+		// is either emitted into one field or consumed as a delimiter.
 		total := 0
 		for _, f := range fields {
-			total += len(f)
+			total += utf8.RuneCountInString(f)
 		}
-		// No rune is duplicated in the output: every byte in `in` is
-		// either emitted into one field or consumed as a delimiter.
-		if total > len(in) {
-			t.Fatalf("splitDNFields produced more characters than input: in=%q fields=%v", in, fields)
+		if total > utf8.RuneCountInString(in) {
+			t.Fatalf("splitDNFields produced more runes than input: in=%q fields=%v", in, fields)
 		}
 	})
 }
