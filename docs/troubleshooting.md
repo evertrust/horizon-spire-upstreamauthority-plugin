@@ -60,6 +60,21 @@ The plugin shuts down the previous metrics listener before binding the new one, 
 
 Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set. If you supply one via env (`HORIZON_CLIENT_CERT_PATH`) and one via HCL, the plugin still requires both to be non-empty.
 
+### 10. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
+
+When Horizon rejects a submit, the plugin extracts the structured fields from Horizon's JSON error envelope (`error`, `message`, `title`, `detail`) and appends them to the error returned to SPIRE Server. Example log line:
+
+```
+level=error msg="Fatal run error" error="rpc error: code = Internal desc = upstreamauthority(horizon): submit enroll: submit enroll: horizon POST /api/v1/requests/submit returned HTTP 400: REQ-002: SAN Element: 'URI' must have at least 1 value(s), found 0"
+```
+
+The `REQ-002: ...` suffix is the Horizon-side diagnostic. Look it up in the Horizon admin guide for the exact remediation. Common causes:
+
+- `REQ-002 SAN Element: 'URI' must have at least 1 value(s)`: the Horizon profile mandates a URI SAN but the CSR submitted by SPIRE has none. Either relax the profile or ensure SPIRE Server is configured with a trust domain (the SPIFFE URI SAN comes from there).
+- Validation errors on `Subject` elements: revisit `dn_strategy` / `dn_template` against the Horizon profile schema. See [Subject DN in usage.md](usage.md#subject-dn).
+
+If the suffix is absent (only `returned HTTP <code>` is printed), Horizon either returned a non-JSON body (typically a reverse-proxy error page) or a body that did not match the envelope schema. Inspect Horizon-side logs using the `X-Request-Id` value the plugin propagates on every request.
+
 ## Security warnings
 
 The plugin emits a `WARN` log when `allow_insecure_endpoint = true` regardless of the endpoint scheme. This warning is intentional and persistent: the flag flips `InsecureSkipVerify` on the HTTP transport. Production deployments must keep the flag off and use a trusted CA bundle for the Horizon TLS handshake.
