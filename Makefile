@@ -42,12 +42,15 @@ e2e:
 
 # fuzz runs each fuzz target for FUZZTIME (default 30s) and stops at the
 # first failure. Override FUZZTIME to lengthen the run in nightly CI.
+# scripts/fuzz.sh tolerates the Go toolchain deadline race (golang/go#72088):
+# a run that fails with "context deadline exceeded" but wrote no reproducer
+# is treated as a pass; any real finding or other failure still fails.
 FUZZTIME ?= 30s
+FUZZ_TARGETS := FuzzParseDNTemplate FuzzSplitDNFields FuzzDecodeOne FuzzParseChain
 fuzz:
-	$(GO) test -run=NONE -fuzz=FuzzParseDNTemplate -fuzztime=$(FUZZTIME) ./pkg/horizon/
-	$(GO) test -run=NONE -fuzz=FuzzSplitDNFields -fuzztime=$(FUZZTIME) ./pkg/horizon/
-	$(GO) test -run=NONE -fuzz=FuzzDecodeOne -fuzztime=$(FUZZTIME) ./pkg/horizon/
-	$(GO) test -run=NONE -fuzz=FuzzParseChain -fuzztime=$(FUZZTIME) ./pkg/horizon/
+	@for t in $(FUZZ_TARGETS); do \
+		GO="$(GO)" FUZZTIME="$(FUZZTIME)" scripts/fuzz.sh ./pkg/horizon/ $$t || exit 1; \
+	done
 
 # spire-host runs the SPIRE plugin host conformance test from the dedicated
 # sub-module so the github.com/spiffe/spire dependency tree never lands in
