@@ -1,9 +1,9 @@
 name: E2E
 
 # Triggered manually via the Actions UI. An org-level ruleset may also force
-# this workflow to evaluate on push; the noop job below guarantees that at
-# least one job completes so GitHub does not emit a "No jobs were run"
-# notification email when HORIZON_LICENSE is not configured.
+# this workflow to evaluate on push; the gate job below always completes so
+# GitHub does not emit a "No jobs were run" notification email when
+# HORIZON_LICENSE is not configured.
 on:
   workflow_dispatch:
   push:
@@ -16,17 +16,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  noop:
-    name: E2E skipped (no HORIZON_LICENSE)
+  # The secrets context is not available in job-level `if` expressions (only
+  # github, needs, vars and inputs are), so gating the e2e job directly on
+  # secrets.HORIZON_LICENSE makes the workflow file invalid and every run
+  # fails with zero jobs. This gate job reads the secret in a step, where
+  # secrets are available, and exposes the verdict as a job output.
+  gate:
+    name: Check HORIZON_LICENSE
     runs-on: ubuntu-latest
-    if: ${{ secrets.HORIZON_LICENSE == '' }}
+    outputs:
+      run-e2e: ${{ steps.check.outputs.run-e2e }}
     steps:
-      - run: echo "Skipping E2E. HORIZON_LICENSE is not set; this run is a no-op so the workflow does not appear to fail or emit notification noise."
+      - id: check
+        env:
+          HORIZON_LICENSE: ${{ secrets.HORIZON_LICENSE }}
+        run: |
+          if [ -n "$HORIZON_LICENSE" ]; then
+            echo "run-e2e=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run-e2e=false" >> "$GITHUB_OUTPUT"
+            echo "HORIZON_LICENSE is not set; skipping the E2E job."
+          fi
 
   e2e:
     name: E2E (Horizon container)
     runs-on: ubuntu-latest
-    if: ${{ secrets.HORIZON_LICENSE != '' }}
+    needs: gate
+    if: ${{ needs.gate.outputs.run-e2e == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
