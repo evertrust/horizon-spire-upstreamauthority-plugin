@@ -50,7 +50,7 @@ func generateClientPair(t *testing.T) (certPEM, keyPEM []byte) {
 	keyDER, err := x509.MarshalECPrivateKey(priv)
 	require.NoError(t, err)
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return
+	return certPEM, keyPEM
 }
 
 func generateCABundle(t *testing.T) []byte {
