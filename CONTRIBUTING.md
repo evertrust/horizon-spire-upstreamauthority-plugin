@@ -12,7 +12,7 @@ For suspected security issues, do **not** open a public issue; see [SECURITY.md]
 
 Requirements:
 
-- Go 1.26 or newer (matches `go.mod` directive)
+- Go 1.27 or newer (matches `go.mod` directive)
 - `make`
 - Docker (for the optional end-to-end test suite)
 - `mongoimport` from MongoDB Database Tools (only required for the e2e suite)

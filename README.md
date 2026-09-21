@@ -124,7 +124,7 @@ Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install s
 
 | Plugin version | SPIRE Server  | Horizon       | Go (build) | spire-plugin-sdk |
 | -------------- | ------------- | ------------- | ---------- | ---------------- |
-| `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.26`     | `1.14.x`         |
+| `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.15.x`         |
 
 The Go version requirement applies only when building from source. Binary releases are statically linked and run on any modern Linux or macOS.
 

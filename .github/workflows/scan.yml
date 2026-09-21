@@ -21,22 +21,22 @@ jobs:
     name: gosec
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
       - name: Install gosec
         # The official securego/gosec action ships its own docker image which
         # is built with an older Go toolchain; running it against a module
-        # declaring go 1.26 fails with "go: go.mod requires go >= 1.26.0".
+        # declaring go 1.27 fails with "go: go.mod requires go >= 1.27.0".
         # go install uses the runner's toolchain so the version stays in sync.
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.22.5
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
       - name: Run gosec
         run: gosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./...
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: gosec.sarif
         continue-on-error: true
@@ -45,10 +45,10 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
