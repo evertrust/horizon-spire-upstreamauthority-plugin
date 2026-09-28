@@ -3,7 +3,7 @@ module github.com/evertrust/horizon-spire-upstreamauthority-plugin
 go 1.27.0
 
 require (
-	github.com/evertrust/horizon-go/v2 v2.10.2
+	github.com/evertrust/horizon-go/v2 v2.10.3
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/hcl v1.0.0
 	github.com/prometheus/client_golang v1.24.1
