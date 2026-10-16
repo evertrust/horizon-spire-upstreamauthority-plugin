@@ -268,7 +268,7 @@ func startHorizon(ctx context.Context, name, version, license, mongoCS, networkN
 	}
 	req := testcontainers.ContainerRequest{
 		Name:       name,
-		Image:      "quay.io/evertrust/horizon:" + version,
+		Image:      "harbor.infra.evertrust.io/library/horizon:" + version,
 		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
 		Networks:   []string{networkName},
 		Env:        env,
