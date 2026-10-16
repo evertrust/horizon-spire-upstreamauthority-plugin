@@ -65,13 +65,14 @@ jobs:
           method: ${{ vars.VAULT_AUTH_METHOD }}
           path: ${{ vars.VAULT_AUTH_PATH }}
           secrets: |
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry host | REGISTRY_HOST ;
             ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry username | REGISTRY_USERNAME ;
             ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry password | REGISTRY_PASSWORD ;
 
       - name: Log in to Harbor
         uses: docker/login-action@v3
         with:
-          registry: harbor.infra.evertrust.io
+          registry: ${{ env.REGISTRY_HOST }}
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
 

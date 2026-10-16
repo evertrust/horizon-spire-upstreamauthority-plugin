@@ -266,9 +266,13 @@ func startHorizon(ctx context.Context, name, version, license, mongoCS, networkN
 	for k, v := range extraEnv {
 		env[k] = v
 	}
+	host := os.Getenv("REGISTRY_HOST")
+	if host == "" {
+		host = "harbor.infra.evertrust.io"
+	}
 	req := testcontainers.ContainerRequest{
 		Name:       name,
-		Image:      "harbor.infra.evertrust.io/library/horizon:" + version,
+		Image:      host + "/library/horizon:" + version,
 		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
 		Networks:   []string{networkName},
 		Env:        env,
