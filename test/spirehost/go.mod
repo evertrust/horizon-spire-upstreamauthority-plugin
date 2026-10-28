@@ -1,6 +1,6 @@
 module github.com/evertrust/horizon-spire-upstreamauthority-plugin/test/spirehost
 
-go 1.27.2
+go 1.27.3
 
 // SPIRE main repo carries internal-ish test helpers (plugintest, spiretest,
 // catalog) that the conformance smoke test imports. Hosting them in this
