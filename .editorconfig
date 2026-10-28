@@ -11,8 +11,5 @@ trim_trailing_whitespace = true
 [*.go]
 indent_style = tab
 
-[Makefile]
-indent_style = tab
-
 [*.{yaml,yml,json,md}]
 indent_size = 2

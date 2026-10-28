@@ -12,8 +12,7 @@ For suspected security issues, do **not** open a public issue; see [SECURITY.md]
 
 Requirements:
 
-- Go 1.27 or newer (matches `go.mod` directive)
-- `make`
+- [mise](https://mise.jdx.dev), which installs the Go toolchain and the analysis tools pinned in `mise.toml`
 - Docker (for the optional end-to-end test suite)
 - `mongoimport` from MongoDB Database Tools (only required for the e2e suite)
 
@@ -22,31 +21,31 @@ Get the source:
 ```bash
 git clone https://github.com/evertrust/horizon-spire-upstreamauthority-plugin.git
 cd horizon-spire-upstreamauthority-plugin
-make tidy
-make test
+mise install
+mise run test
 ```
 
-Useful targets:
+Useful tasks (`mise tasks` lists them all):
 
-| Target          | Description                                      |
-| --------------- | ------------------------------------------------ |
-| `make build`      | Build the plugin binary into `bin/`              |
-| `make test`       | Run unit tests with the race detector            |
-| `make lint`       | Run `golangci-lint`                              |
-| `make vet`        | Run `go vet`                                     |
-| `make tidy`       | `go mod tidy`                                    |
-| `make coverage`   | Generate `coverage.html` and print summary       |
-| `make fuzz`       | Run fuzz targets for FUZZTIME (default 30s)      |
-| `make spire-host` | Run the SPIRE plugin-host conformance smoke test |
-| `make scan`       | Run `gosec` and `govulncheck`                    |
-| `make e2e`        | Run end-to-end tests (requires Docker, see [usage.md](docs/usage.md)) |
-| `make ci`         | `tidy`, `vet`, `lint`, `test`, `scan`            |
+| Task                  | Description                                                           |
+| --------------------- | --------------------------------------------------------------------- |
+| `mise run build`      | Build the plugin binary into `bin/`                                   |
+| `mise run test`       | Run unit tests with the race detector                                 |
+| `mise run lint`       | Run `golangci-lint`                                                   |
+| `mise run vet`        | Run `go vet`                                                          |
+| `mise run tidy`       | `go mod tidy` in both modules                                         |
+| `mise run coverage`   | Generate `coverage.html` and print summary                            |
+| `mise run fuzz`       | Run fuzz targets for FUZZTIME (default 30s)                           |
+| `mise run spire-host` | Run the SPIRE plugin-host conformance smoke test                      |
+| `mise run scan`       | Run `gosec` and `govulncheck`                                         |
+| `mise run e2e`        | Run end-to-end tests (requires Docker, see [usage.md](docs/usage.md)) |
+| `mise run check`      | The CI gate: `tidy-check`, `vet`, `lint`, `test`, `scan`              |
 
 ## Pull request workflow
 
 1. Fork the repository and create a topic branch from `main`.
 2. Add tests for any behaviour change. The plugin targets at least 80% line coverage on `pkg/horizon/...` with the race detector enabled.
-3. Run `make ci` locally and ensure it is green.
+3. Run `mise run check` locally and ensure it is green.
 4. Open a pull request describing the change, the motivation, and any operator-visible impact.
 5. PRs are reviewed by Evertrust engineering. Expect at least one review round before merge.
 
