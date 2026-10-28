@@ -214,6 +214,21 @@ func TestMintHorizonError(t *testing.T) {
 	require.Equal(t, codes.Internal, status.Code(err))
 }
 
+func TestMintDoesNotResubmitAfterHorizonError(t *testing.T) {
+	t.Parallel()
+	p, fh := configurePluginWithFakeHorizon(t, `
+max_retries   = 3
+retry_backoff = "1ms"
+`)
+	fh.SubmitStatusCode = http.StatusServiceUnavailable
+	csr := mintCSR(t, "example.org")
+	stream := newFakeStream(context.Background())
+
+	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.Equal(t, 1, fh.SubmitCalls(), "a submission that reached Horizon must not be resent")
+}
+
 func TestMintPendingStatus(t *testing.T) {
 	t.Parallel()
 	p, fh := configurePluginWithFakeHorizon(t, "")

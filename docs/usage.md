@@ -29,7 +29,7 @@ Configuration in this document therefore controls the intermediate CA lifecycle 
 | `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
 | `revocation_reason`         | string   | yes when revoking | Horizon revocation reason. One of `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`. |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
-| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). Default `3`.                                              |
+| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). The enrollment submission is retried only when it never reached Horizon (DNS, connection or TLS failure), never after. Default `3`. |
 | `retry_backoff`             | duration | no       | Base delay for exponential backoff. Default `1s`.                                                                                     |
 | `metrics_addr`              | string   | no       | Optional `host:port` for the Prometheus exposition endpoint. When unset, no listener is started.                                      |
 
