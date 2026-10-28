@@ -44,8 +44,8 @@ func buildPrimaryAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuratio
 }
 
 // newHorizonConfiguration creates a base horizon-go Configuration and applies
-// the transport-level settings (timeout, TLS, proxy) shared across primary and
-// revocation channels. All TLS attributes are written directly on the local
+// the transport-level settings (timeout, TLS, proxy) used for every Horizon
+// call. All TLS attributes are written directly on the local
 // *tls.Config before it is installed on the transport, so callers do not
 // depend on horizon-go.GetTlsConfig() returning the same pointer.
 //

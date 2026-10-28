@@ -11,9 +11,8 @@ Pre-release validation against a real Horizon environment is in progress; `v0.1.
 ### Added
 
 - SPIRE Server `UpstreamAuthority` plugin implementing `MintX509CAAndSubscribe` end to end against Evertrust Horizon's WebRA enrollment workflow.
-- Authentication: `password_auth` or `cert_auth` for issuance. Revocation reuses the issuance identity.
+- Authentication: `password_auth` or `cert_auth` for issuance.
 - Defense-in-depth at the SPIRE boundary: CSR signature verification, optional `allowed_trust_domains` allowlist, self-signed-CA verification on the trust anchor.
-- Optional revoke-on-rotate: best-effort revoke of the previous SPIRE intermediate after a successful rotation, gated on `revoke_previous_on_rotate`.
 - Resilience: configurable HTTP timeout, jittered exponential backoff retries on transient failures (HTTP 5xx, 408, 429, network errors), 4 MiB response body cap.
 - Observability: UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition behind `metrics_addr` with `horizon_spire_mint_total`, `horizon_spire_mint_duration_seconds`, and `horizon_spire_horizon_request_total`.
 - Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin does not inject built-in labels of its own.

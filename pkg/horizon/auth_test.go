@@ -119,18 +119,6 @@ func TestBuildPrimaryAuth(t *testing.T) {
 		require.NotNil(t, hcfg.GetTlsConfig().RootCAs)
 	})
 
-	t.Run("password primary with revoke-on-rotate", func(t *testing.T) {
-		t.Parallel()
-		cfg := &Config{
-			Endpoint:               "https://horizon.example.com",
-			PasswordAuth:           &PasswordAuthConfig{APIID: "id", APIKey: "key"},
-			RevokePreviousOnRotate: true,
-			RevocationReason:       "SUPERSEDED",
-		}
-		_, err := buildPrimaryAuth(cfg, fs.read)
-		require.NoError(t, err)
-	})
-
 	t.Run("unreadable cert file is reported", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{

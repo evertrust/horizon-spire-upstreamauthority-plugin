@@ -26,7 +26,6 @@ import (
 type fakeClient struct {
 	id           string
 	enrollCalls  int32
-	revokeCalls  int32
 	getCalls     int32
 	enrollResult *EnrollResult
 	enrollErr    error
@@ -42,14 +41,9 @@ func (f *fakeClient) GetRequest(_ context.Context, _ string) (*EnrollResult, err
 	return f.enrollResult, f.enrollErr
 }
 
-func (f *fakeClient) SubmitRevoke(_ context.Context, _ RevokeRequest) error {
-	atomic.AddInt32(&f.revokeCalls, 1)
-	return nil
-}
-
 // newPluginWithFakes builds a Plugin wired to in-memory hooks for testing.
-// The factory returns a fresh fakeClient per call so the test can distinguish
-// the primary and revocation handles.
+// The factory returns a fresh fakeClient per call so tests can tell the
+// clients built by successive Configure calls apart.
 func newPluginWithFakes(t *testing.T, files map[string][]byte) (*Plugin, *clientLedger) {
 	t.Helper()
 
@@ -199,8 +193,8 @@ func TestConfigureWarningPathExercised(t *testing.T) {
 	files := map[string][]byte{}
 	p, _ := newPluginWithFakes(t, files)
 
-	// revocation_reason without revoke_previous_on_rotate triggers a warning;
-	// this exercises emitWarnings under a non-nil logger.
+	// allow_insecure_endpoint always triggers a warning; this exercises
+	// emitWarnings under a non-nil logger.
 	hcl := `
 endpoint = "https://horizon.example.com"
 profile  = "spire-intermediate-ca"
@@ -208,7 +202,7 @@ password_auth {
   api_id  = "id"
   api_key = "key"
 }
-revocation_reason = "SUPERSEDED"
+allow_insecure_endpoint = true
 `
 	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
 	require.NoError(t, err)

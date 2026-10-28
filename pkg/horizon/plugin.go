@@ -27,13 +27,12 @@ type Plugin struct {
 	upstreamauthorityv1.UnimplementedUpstreamAuthorityServer
 	configv1.UnimplementedConfigServer
 
-	mtx            sync.RWMutex
-	logger         hclog.Logger
-	version        string
-	config         *Config
-	primary        Client
-	previousCertID string
-	metrics        *metricsServer
+	mtx     sync.RWMutex
+	logger  hclog.Logger
+	version string
+	config  *Config
+	primary Client
+	metrics *metricsServer
 
 	hooks struct {
 		getEnv           func(string) string
@@ -108,10 +107,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	}
 
 	p.mtx.Lock()
-	// Reset previousCertID on every Configure so a stale ID accumulated while
-	// revoke-on-rotate was disabled cannot be revoked the first time the
-	// feature is enabled.
-	p.previousCertID = ""
 	p.config = cfg
 	p.primary = primaryClient
 	p.metrics = metrics
@@ -123,7 +118,6 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 			"endpoint", cfg.Endpoint,
 			"profile", cfg.Profile,
 			"primary_auth", primaryAuthLabel(cfg),
-			"revoke_previous_on_rotate", cfg.RevokePreviousOnRotate,
 		)
 	}
 
@@ -160,9 +154,7 @@ func (p *Plugin) Validate(_ context.Context, req *configv1.ValidateRequest) (*co
 //  4. Decode the leaf and the trust chain; split into [leaf+intermediates]
 //     and [root].
 //  5. Send a single MintX509CAResponse on the stream.
-//  6. If revoke_previous_on_rotate is enabled and a prior cert ID was
-//     recorded, fire a best-effort revoke against it.
-//  7. Hold the stream open until SPIRE cancels the request context.
+//  6. Hold the stream open until SPIRE cancels the request context.
 func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CARequest, stream upstreamauthorityv1.UpstreamAuthority_MintX509CAAndSubscribeServer) error {
 	cfg, primary, version, metrics := p.snapshotState()
 	if cfg == nil || primary == nil {
@@ -247,16 +239,6 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
 	}
 
-	// Update previousCertID before stream.Send so a transient send failure
-	// does not strand the new certificate's ID outside the revoke ledger.
-	// The revoke runs in a goroutine with a context detached from the
-	// stream so SPIRE-side cancellation cannot abort it and Horizon latency
-	// does not block the stream.Send below. Revocation reuses the primary
-	// client because SPIRE Server, not the plugin, owns the private key of
-	// the issued intermediate, which rules out a key-bound revocation
-	// channel.
-	go p.handleRevokeOnRotate(ctx, cfg, primary, result.CertificateID, logger)
-
 	if err := stream.Send(resp); err != nil {
 		outcome = "stream_send_failed"
 		return status.Errorf(codes.Internal, "stream send: %v", err)
@@ -271,62 +253,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	return nil
 }
 
-// handleRevokeOnRotate fires a best-effort revoke against the previously
-// minted certificate ID when the operator opted in. Failure is logged but
-// never propagated to SPIRE. The revoke runs against a context detached from
-// the SPIRE stream so a SPIRE-side cancel cannot abort the revoke window.
-func (p *Plugin) handleRevokeOnRotate(parent context.Context, cfg *Config, client Client, newCertID string, logger hclog.Logger) {
-	if !cfg.RevokePreviousOnRotate {
-		p.setPreviousCertID(newCertID)
-		return
-	}
-	previous := p.swapPreviousCertID(newCertID)
-	if previous == "" || client == nil {
-		return
-	}
-	// Detach from the stream context: the revoke is best-effort and must not
-	// be cancelled by SPIRE tearing the stream down. The configured timeout
-	// still bounds the call via the HTTP client.
-	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
-	defer cancel()
-
-	err := client.SubmitRevoke(ctx, RevokeRequest{
-		CertificateID: previous,
-		Reason:        cfg.RevocationReason,
-	})
-	if err != nil {
-		if logger != nil {
-			logger.Warn("revoke-on-rotate failed; continuing", "previous_cert_id", previous, "error", err)
-		}
-		return
-	}
-	if logger != nil {
-		logger.Info(
-			"revoked previous SPIRE intermediate",
-			"previous_cert_id", previous,
-			"reason", cfg.RevocationReason,
-		)
-	}
-}
-
 func (p *Plugin) snapshotState() (*Config, Client, string, *metricsServer) {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
 	return p.config, p.primary, p.version, p.metrics
-}
-
-func (p *Plugin) setPreviousCertID(id string) {
-	p.mtx.Lock()
-	p.previousCertID = id
-	p.mtx.Unlock()
-}
-
-func (p *Plugin) swapPreviousCertID(newID string) string {
-	p.mtx.Lock()
-	defer p.mtx.Unlock()
-	prev := p.previousCertID
-	p.previousCertID = newID
-	return prev
 }
 
 // PublishJWTKeyAndSubscribe is intentionally not supported; SPIRE JWT signing
