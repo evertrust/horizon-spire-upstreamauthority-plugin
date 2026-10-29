@@ -13,6 +13,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -91,9 +93,10 @@ func TestBuildPrimaryAuth(t *testing.T) {
 			PasswordAuth: &PasswordAuthConfig{APIID: "id", APIKey: "key"},
 			Timeout:      45 * time.Second,
 		}
-		hcfg, err := buildPrimaryAuth(cfg, fs.read)
+		hcfg, sa, err := buildPrimaryAuth(cfg, fs.read)
 		require.NoError(t, err)
 		require.NotNil(t, hcfg)
+		require.Nil(t, sa)
 		require.Equal(t, "id", hcfg.DefaultHeader["X-Api-ID"])
 		require.Equal(t, "key", hcfg.DefaultHeader["X-Api-Key"])
 		require.Equal(t, 45*time.Second, hcfg.HTTPClient.Timeout, "Config.Timeout must propagate to http.Client.Timeout")
@@ -112,9 +115,10 @@ func TestBuildPrimaryAuth(t *testing.T) {
 			},
 			CABundlePath: "/etc/h/ca.pem",
 		}
-		hcfg, err := buildPrimaryAuth(cfg, fs.read)
+		hcfg, sa, err := buildPrimaryAuth(cfg, fs.read)
 		require.NoError(t, err)
 		require.NotNil(t, hcfg)
+		require.Nil(t, sa)
 		require.Len(t, hcfg.GetTlsConfig().Certificates, 1)
 		require.NotNil(t, hcfg.GetTlsConfig().RootCAs)
 	})
@@ -128,8 +132,49 @@ func TestBuildPrimaryAuth(t *testing.T) {
 				ClientKeyPath:  "/etc/h/client.key",
 			},
 		}
-		_, err := buildPrimaryAuth(cfg, fs.read)
+		_, _, err := buildPrimaryAuth(cfg, fs.read)
 		require.Error(t, err)
+	})
+
+	t.Run("service account primary", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{
+			Endpoint: "https://horizon.example.com",
+			ServiceAccountAuth: &ServiceAccountAuthConfig{
+				Name:      "spire-server",
+				TokenPath: "/etc/h/token",
+			},
+		}
+		withToken := fakeFS{"/etc/h/token": []byte("header.payload.signature\n")}
+		hcfg, sa, err := buildPrimaryAuth(cfg, withToken.read)
+		require.NoError(t, err)
+		require.NotNil(t, hcfg)
+		require.NotNil(t, sa)
+		require.Equal(t, "spire-server", sa.name)
+		require.Empty(t, hcfg.DefaultHeader, "the token is read per request, never stored as a static header")
+		require.Equal(t, uint16(tls.VersionTLS12), hcfg.GetTlsConfig().MinVersion)
+		token, err := sa.token()
+		require.NoError(t, err)
+		require.Equal(t, "header.payload.signature", token)
+	})
+
+	t.Run("unusable service account token fails the build", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{
+			Endpoint: "https://horizon.example.com",
+			ServiceAccountAuth: &ServiceAccountAuthConfig{
+				Name:      "spire-server",
+				TokenPath: "/etc/h/token",
+			},
+		}
+		for name, files := range map[string]fakeFS{
+			"missing":   {},
+			"empty":     {"/etc/h/token": []byte(" \n")},
+			"two lines": {"/etc/h/token": []byte("a.b.c\nd.e.f\n")},
+		} {
+			_, _, err := buildPrimaryAuth(cfg, files.read)
+			require.ErrorContains(t, err, "service_account_auth", name)
+		}
 	})
 
 	t.Run("invalid CA bundle is reported", func(t *testing.T) {
@@ -140,7 +185,21 @@ func TestBuildPrimaryAuth(t *testing.T) {
 			CABundlePath: "/etc/h/garbage.pem",
 		}
 		bad := fakeFS{"/etc/h/garbage.pem": []byte("not pem")}
-		_, err := buildPrimaryAuth(cfg, bad.read)
+		_, _, err := buildPrimaryAuth(cfg, bad.read)
 		require.Error(t, err)
 	})
+}
+
+// A token file that disappears after Configure fails the attempt before
+// anything is sent, and retrying cannot bring it back.
+func TestServiceAccountTokenReadErrorIsNotRetryable(t *testing.T) {
+	t.Parallel()
+	sa := &serviceAccountAuth{
+		name:      "spire-server",
+		tokenPath: filepath.Join(t.TempDir(), "missing"),
+		readFile:  os.ReadFile,
+	}
+	_, err := sa.token()
+	require.Error(t, err)
+	require.False(t, (&retryPolicy{}).shouldRetry(err))
 }

@@ -29,8 +29,8 @@ import (
 //   - POST /api/v1/requests/submit         (WebRA enroll)
 //   - GET  /api/v1/rfc5280/tc/{pem}        (trust chain by leaf PEM)
 //
-// Tests configure response behaviour via the public fields, then read counters
-// and the LastSubmitBody field for assertions.
+// Tests configure response behaviour via the public fields, then read counters,
+// the LastSubmitBody field and RequestAuths for assertions.
 type FakeHorizon struct {
 	srv *httptest.Server
 
@@ -44,6 +44,7 @@ type FakeHorizon struct {
 	mtx            sync.Mutex
 	submitCalls    int
 	tcCalls        int
+	requestAuths   []RequestAuth
 	LastSubmitBody map[string]any
 	LastSubmitWfl  string
 
@@ -56,6 +57,16 @@ type FakeHorizon struct {
 	// LeafOverride lets a test inject a custom leaf certificate PEM rather than
 	// signing the request's CSR with the canned intermediate.
 	LeafOverride string
+}
+
+// RequestAuth is the authentication material one request carried. The stub
+// records it for every request and authenticates nothing.
+type RequestAuth struct {
+	Path           string
+	APIID          string // X-API-ID
+	ServiceAccount string // X-API-SVA
+	Token          string // X-API-TOKEN
+	Authorization  string // Authorization
 }
 
 // NewFakeHorizon spins up a stub Horizon server with a freshly minted root +
@@ -95,10 +106,28 @@ func (f *FakeHorizon) TCCalls() int {
 	return f.tcCalls
 }
 
+// RequestAuths returns the authentication headers of every request served, in
+// arrival order.
+func (f *FakeHorizon) RequestAuths() []RequestAuth {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	return append([]RequestAuth(nil), f.requestAuths...)
+}
+
 // Close shuts the stub server down. NewFakeHorizon already registers cleanup.
 func (f *FakeHorizon) Close() { f.srv.Close() }
 
 func (f *FakeHorizon) serve(w http.ResponseWriter, r *http.Request) {
+	f.mtx.Lock()
+	f.requestAuths = append(f.requestAuths, RequestAuth{
+		Path:           r.URL.Path,
+		APIID:          r.Header.Get("X-API-ID"),
+		ServiceAccount: r.Header.Get("X-API-SVA"),
+		Token:          r.Header.Get("X-API-TOKEN"),
+		Authorization:  r.Header.Get("Authorization"),
+	})
+	f.mtx.Unlock()
+
 	switch {
 	case r.URL.Path == "/api/v1/requests/submit" && r.Method == http.MethodPost:
 		f.handleSubmit(w, r)

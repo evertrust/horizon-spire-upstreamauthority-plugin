@@ -113,7 +113,7 @@ endpoint = "https://horizon.example.com"
 profile  = "p"
 `,
 			expectFatal: true,
-			fatalSub:    "one of password_auth or cert_auth is required",
+			fatalSub:    "one of password_auth, cert_auth or service_account_auth is required",
 		},
 		{
 			name: "both auth blocks is fatal",
@@ -122,6 +122,17 @@ endpoint = "https://horizon.example.com"
 profile  = "p"
 password_auth { api_id = "id" api_key = "key" }
 cert_auth     { client_cert_path = "/c" client_key_path = "/k" }
+`,
+			expectFatal: true,
+			fatalSub:    "mutually exclusive",
+		},
+		{
+			name: "service account and password auth is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+password_auth        { api_id = "id" api_key = "key" }
+service_account_auth { name = "spire" token_path = "/t" }
 `,
 			expectFatal: true,
 			fatalSub:    "mutually exclusive",
@@ -196,6 +207,60 @@ cert_auth {}
 			assertCfg: func(t *testing.T, cfg *Config) {
 				require.Equal(t, "/env/cert", cfg.CertAuth.ClientCertPath)
 				require.Equal(t, "/env/key", cfg.CertAuth.ClientKeyPath)
+			},
+		},
+		{
+			name: "valid service account auth",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth {
+  name       = "spire-server"
+  token_path = "/var/run/secrets/horizon/token"
+}
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Nil(t, cfg.PasswordAuth)
+				require.Nil(t, cfg.CertAuth)
+				require.NotNil(t, cfg.ServiceAccountAuth)
+				require.Equal(t, "spire-server", cfg.ServiceAccountAuth.Name)
+				require.Equal(t, "/var/run/secrets/horizon/token", cfg.ServiceAccountAuth.TokenPath)
+			},
+		},
+		{
+			name: "service account auth missing name is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth { token_path = "/t" }
+`,
+			expectFatal: true,
+			fatalSub:    "service_account_auth.name",
+		},
+		{
+			name: "service account auth missing token path is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth { name = "spire" }
+`,
+			expectFatal: true,
+			fatalSub:    "service_account_auth.token_path",
+		},
+		{
+			name: "service account auth from env",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth {}
+`,
+			env: map[string]string{
+				"HORIZON_SERVICE_ACCOUNT":            "env-account",
+				"HORIZON_SERVICE_ACCOUNT_TOKEN_PATH": "/env/token",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, "env-account", cfg.ServiceAccountAuth.Name)
+				require.Equal(t, "/env/token", cfg.ServiceAccountAuth.TokenPath)
 			},
 		},
 		{

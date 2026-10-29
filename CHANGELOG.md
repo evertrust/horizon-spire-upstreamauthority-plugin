@@ -11,7 +11,7 @@ Pre-release validation against a real Horizon environment is in progress; `v0.1.
 ### Added
 
 - SPIRE Server `UpstreamAuthority` plugin implementing `MintX509CAAndSubscribe` end to end against Evertrust Horizon's WebRA enrollment workflow.
-- Authentication: `password_auth` or `cert_auth` for issuance.
+- Authentication: `password_auth`, `cert_auth` or `service_account_auth` for issuance. `service_account_auth` (Horizon `>= 2.10.0`) authenticates as a Horizon JWKS service account with a JWT read from a file on every request, so a token rotated in place, such as a Kubernetes projected service-account token, is used without a restart.
 - Defense-in-depth at the SPIRE boundary: CSR signature verification, optional `allowed_trust_domains` allowlist, self-signed-CA verification on the trust anchor.
 - Resilience: configurable HTTP timeout, jittered exponential backoff retries on transient failures (HTTP 5xx, 408, 429, network errors), 4 MiB response body cap.
 - The enrollment submission is never resent once it reached Horizon, since WebRA has no idempotency key: a timeout or error after sending fails the mint instead of submitting the CSR again. A failed mint can still leave one issued certificate in Horizon when SPIRE retries.

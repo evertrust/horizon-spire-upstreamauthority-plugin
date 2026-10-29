@@ -15,8 +15,9 @@ Configuration in this document therefore controls how the intermediate CA is obt
 | `endpoint`                  | string   | yes      | Horizon endpoint, must use `https://` unless `allow_insecure_endpoint = true`. URL must include a host and must not embed userinfo.  |
 | `allow_insecure_endpoint`   | bool     | no       | When `true`, disables TLS verification on Horizon traffic and permits an `http://` endpoint. Always emits a `WARN` diagnostic.        |
 | `profile`                   | string   | yes      | Horizon WebRA profile that issues SPIRE intermediate CAs.                                                                            |
-| `password_auth` block       | block    | one of   | Local-account credentials. Mutually exclusive with `cert_auth`.                                                                       |
-| `cert_auth` block           | block    | one of   | mTLS credentials. Mutually exclusive with `password_auth`.                                                                            |
+| `password_auth` block       | block    | one of   | Local-account credentials. Mutually exclusive with `cert_auth` and `service_account_auth`.                                            |
+| `cert_auth` block           | block    | one of   | mTLS credentials. Mutually exclusive with `password_auth` and `service_account_auth`.                                                 |
+| `service_account_auth` block| block    | one of   | Horizon JWKS service account and a JWT read from a file (Horizon `>= 2.10.0`). Mutually exclusive with `password_auth` and `cert_auth`. |
 | `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake.                                                                    |
 | `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported).                                                      |
 | `owner`                     | string   | no       | Horizon Owner element applied to every issued intermediate.                                                                          |
@@ -50,6 +51,25 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 | `client_key_path`  | yes      | `HORIZON_CLIENT_KEY_PATH`      |
 
 PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake.
+
+### `service_account_auth`
+
+Requires Horizon `>= 2.10.0`.
+
+| Field        | Required | Env override                         |
+| ------------ | -------- | ------------------------------------ |
+| `name`       | yes      | `HORIZON_SERVICE_ACCOUNT`            |
+| `token_path` | yes      | `HORIZON_SERVICE_ACCOUNT_TOKEN_PATH` |
+
+The plugin authenticates as a Horizon service account with a short-lived JWT issued by an identity provider Horizon trusts, such as the Kubernetes API server, GitLab CI or GitHub Actions. In Horizon, the service account declares the JWKS that verifies the token's signature (a static key set, or a URL Horizon fetches and refreshes itself), the rules its claims must satisfy, and the roles it is granted. Grant it only the right to enroll on the SPIRE profile.
+
+How the plugin uses it:
+
+- Headers `X-API-SVA` (the account name) and `X-API-TOKEN` (the JWT) are added to every Horizon request. Horizon opens no session for a service account, so the token travels on every call. The token is not sent as `Authorization: Bearer`, because Horizon applies its CSRF check to any non-GET request carrying an `Authorization` header, and an enrollment is a POST.
+- `token_path` is read on every request, so a token rotated in place is used without restarting SPIRE Server. The file must hold one compact JWT; surrounding whitespace is ignored.
+- The file is also read once at Configure, so a missing, empty or malformed token fails the configuration instead of the first mint.
+- The plugin never obtains or renews the token itself. Something else must keep the file current: on Kubernetes, a projected service-account token, which the kubelet rotates (see the [worked example](#service-account-on-kubernetes)); elsewhere, a sidecar or a timer that fetches a fresh token from the identity provider and replaces the file atomically. Once the token expires, Horizon answers `401`.
+- A token that cannot be read fails the attempt before anything is sent to Horizon, and is not retried.
 
 ## Subject DN
 
@@ -214,6 +234,51 @@ UpstreamAuthority "horizon" {
     }
 }
 ```
+
+### Service account on Kubernetes
+
+SPIRE Server runs as the Kubernetes service account `spire-server` in the `spire` namespace. A projected token with a Horizon-specific audience replaces any long-lived Horizon credential:
+
+```yaml
+# SPIRE Server pod spec (excerpt)
+spec:
+  serviceAccountName: spire-server
+  containers:
+    - name: spire-server
+      volumeMounts:
+        - name: horizon-token
+          mountPath: /var/run/secrets/horizon
+          readOnly: true
+  volumes:
+    - name: horizon-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+              audience: horizon
+              expirationSeconds: 3600
+```
+
+```hcl
+UpstreamAuthority "horizon" {
+    plugin_cmd      = "/opt/spire/plugins/bin/horizon-spire-upstreamauthority-plugin"
+    plugin_checksum = "<sha256>"
+
+    plugin_data {
+        endpoint = "https://horizon.example.com"
+        profile  = "spire-intermediate-ca"
+
+        service_account_auth {
+            name       = "spire-server"
+            token_path = "/var/run/secrets/horizon/token"
+        }
+
+        ca_bundle_path = "/etc/spire/horizon-ca.pem"
+    }
+}
+```
+
+The kubelet rotates the token before it expires (once it is older than 80% of its lifetime, or 24 hours), and the plugin picks up the new file on its next request. On the Horizon side, the `spire-server` service account trusts the cluster's key set: the `jwks_uri` of the cluster's service-account issuer when Horizon can reach it, or a static copy of that key set otherwise (which then has to be updated when the cluster rotates its signing keys). Its claim rules should pin the issuer (`iss`), the audience (`aud = horizon`) and the subject (`sub = system:serviceaccount:spire:spire-server`), so no other workload of the cluster can use the account.
 
 ## See also
 

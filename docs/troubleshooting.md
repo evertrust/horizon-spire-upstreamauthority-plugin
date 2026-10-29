@@ -29,9 +29,9 @@ password_auth {
 }
 ```
 
-### 3. `password_auth and cert_auth are mutually exclusive`
+### 3. `password_auth, cert_auth and service_account_auth are mutually exclusive`
 
-Only one primary authentication mode is permitted. Pick one block and remove the other.
+Only one primary authentication mode is permitted. Keep one block and remove the others.
 
 ### 4. `Horizon profile returned status=pending`
 
@@ -70,6 +70,20 @@ The `REQ-002: ...` suffix is the Horizon-side diagnostic. Look it up in the Hori
 - Validation errors on `Subject` elements: revisit `dn_strategy` / `dn_template` against the Horizon profile schema. See [Subject DN in usage.md](usage.md#subject-dn).
 
 If the suffix is absent (only `returned HTTP <code>` is printed), Horizon either returned a non-JSON body (typically a reverse-proxy error page) or a body that did not match the envelope schema. Inspect Horizon-side logs using the `X-Request-Id` value the plugin propagates on every request.
+
+### 10. `read service account token`, `service account token file ... is empty` or `does not hold a single compact JWT`
+
+With `service_account_auth`, the plugin reads `token_path` at Configure and before every Horizon request. Check that the file is mounted where `token_path` points, is readable by the SPIRE Server user, and holds exactly one JWT. On Kubernetes, check the projected volume in the SPIRE Server pod spec. During a mint, an unreadable token fails the attempt before anything reaches Horizon, without retries; SPIRE Server tries the mint again later.
+
+### 11. `HTTP 401` with `service_account_auth`
+
+Horizon does not say why it refused a service-account token: the cause appears only in Horizon's technical logs, not in the response and not in audit events. Check, in order:
+
+- Horizon is `>= 2.10.0`.
+- `name` matches the service account declared in Horizon.
+- The account's JWKS holds the key that signed the token. With a JWKS URL, Horizon must be able to reach it (through its HTTP proxy if one is configured).
+- The token's claims satisfy the account's rules, typically `iss`, `aud` and `sub`. Decode the token's payload (it is base64url, not encrypted) to compare.
+- The token has not expired. The plugin never renews it; whatever writes the file must.
 
 ## Security warnings
 

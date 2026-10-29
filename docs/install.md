@@ -5,7 +5,7 @@ This guide covers installing the Horizon SPIRE UpstreamAuthority plugin alongsid
 ## Prerequisites
 
 - SPIRE Server `>= 1.10.0` already deployed.
-- A reachable Horizon endpoint (`>= 2.7.0`) with at least one WebRA profile configured to issue intermediate CAs and a Horizon identity (local account or mTLS certificate) authorised to submit enroll requests against that profile.
+- A reachable Horizon endpoint (`>= 2.7.0`) with at least one WebRA profile configured to issue intermediate CAs and a Horizon identity (local account, mTLS certificate, or service account on Horizon `>= 2.10.0`) authorised to submit enroll requests against that profile.
 - Either:
   - A pre-built plugin binary from [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases), or
   - Go `1.27` or newer on the build host.

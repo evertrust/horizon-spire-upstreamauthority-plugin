@@ -27,7 +27,7 @@ sequenceDiagram
     SS->>SS: Generate intermediate key pair + CSR<br/>(SPIFFE URI SAN = trust domain)
     SS->>P: MintX509CAAndSubscribe(CSR)
     P->>P: Verify CSR signature<br/>Check trust-domain allowlist<br/>Render labels (${spire.*})
-    P->>H: POST /api/v1/requests/submit<br/>(profile, CSR, labels, owner/team)<br/>X-Api-ID / X-Api-Key  or  mTLS
+    P->>H: POST /api/v1/requests/submit<br/>(profile, CSR, labels, owner/team)<br/>X-Api-ID / X-Api-Key, mTLS,<br/>or X-API-SVA / X-API-TOKEN
     H->>H: Apply WebRA profile<br/>(approval policy, CA selection, validity)
     H-->>P: Issued intermediate + chain (PEM)
     P->>H: GET /api/v1/rfc5280/tc<br/>(fetch upstream roots)
@@ -126,12 +126,12 @@ Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install s
 | -------------- | ------------- | ------------- | ---------- | ---------------- |
 | `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.15.x`         |
 
-The Go version requirement applies only when building from source. Binary releases are statically linked and run on any modern Linux or macOS.
+`service_account_auth` requires Horizon `>= 2.10.0`; the other authentication modes work from `2.7.0`. The Go version requirement applies only when building from source. Binary releases are statically linked and run on any modern Linux or macOS.
 
 ## Features
 
 - **WebRA-driven issuance.** Profiles in Horizon control CA selection, validity, signing algorithm, and approval workflow. The plugin does not encode policy.
-- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive.
+- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`), mTLS, or a Horizon JWKS service account (`X-API-SVA` / `X-API-TOKEN`, Horizon `>= 2.10.0`) whose short-lived JWT is re-read from a file on every request, such as a Kubernetes projected service-account token. Mutually exclusive.
 - **Defense-in-depth at the SPIRE boundary.** CSR signature verification, optional trust-domain allowlist, self-signed-CA verification on the trust anchor.
 - **Resilience.** Configurable HTTP timeout, jittered exponential backoff for retries, request size cap.
 - **Observability.** UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition with mint counter, mint duration histogram, and Horizon request counter.
