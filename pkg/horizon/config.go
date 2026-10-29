@@ -32,26 +32,24 @@ const (
 // rawConfig mirrors the HCL plugin_data block. Fields are decoded from HCL
 // before being normalised into a Config.
 type rawConfig struct {
-	Endpoint               string            `hcl:"endpoint"`
-	AllowInsecureEndpoint  bool              `hcl:"allow_insecure_endpoint"`
-	PasswordAuth           *rawPasswordAuth  `hcl:"password_auth"`
-	CertAuth               *rawCertAuth      `hcl:"cert_auth"`
-	CABundlePath           string            `hcl:"ca_bundle_path"`
-	ProxyURL               string            `hcl:"proxy_url"`
-	Profile                string            `hcl:"profile"`
-	Owner                  string            `hcl:"owner"`
-	Team                   string            `hcl:"team"`
-	ContactEmail           string            `hcl:"contact_email"`
-	DNStrategy             string            `hcl:"dn_strategy"`
-	DNTemplate             string            `hcl:"dn_template"`
-	Labels                 map[string]string `hcl:"labels"`
-	AllowedTrustDomains    []string          `hcl:"allowed_trust_domains"`
-	RevokePreviousOnRotate bool              `hcl:"revoke_previous_on_rotate"`
-	RevocationReason       string            `hcl:"revocation_reason"`
-	Timeout                string            `hcl:"timeout"`
-	MaxRetries             *int              `hcl:"max_retries"`
-	RetryBackoff           string            `hcl:"retry_backoff"`
-	MetricsAddr            string            `hcl:"metrics_addr"`
+	Endpoint              string            `hcl:"endpoint"`
+	AllowInsecureEndpoint bool              `hcl:"allow_insecure_endpoint"`
+	PasswordAuth          *rawPasswordAuth  `hcl:"password_auth"`
+	CertAuth              *rawCertAuth      `hcl:"cert_auth"`
+	CABundlePath          string            `hcl:"ca_bundle_path"`
+	ProxyURL              string            `hcl:"proxy_url"`
+	Profile               string            `hcl:"profile"`
+	Owner                 string            `hcl:"owner"`
+	Team                  string            `hcl:"team"`
+	ContactEmail          string            `hcl:"contact_email"`
+	DNStrategy            string            `hcl:"dn_strategy"`
+	DNTemplate            string            `hcl:"dn_template"`
+	Labels                map[string]string `hcl:"labels"`
+	AllowedTrustDomains   []string          `hcl:"allowed_trust_domains"`
+	Timeout               string            `hcl:"timeout"`
+	MaxRetries            *int              `hcl:"max_retries"`
+	RetryBackoff          string            `hcl:"retry_backoff"`
+	MetricsAddr           string            `hcl:"metrics_addr"`
 }
 
 type rawPasswordAuth struct {
@@ -99,9 +97,6 @@ type Config struct {
 
 	Labels              map[string]string
 	AllowedTrustDomains []string
-
-	RevokePreviousOnRotate bool
-	RevocationReason       string
 
 	Timeout      time.Duration
 	MaxRetries   int
@@ -155,21 +150,19 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	}
 
 	cfg := &Config{
-		Endpoint:               raw.Endpoint,
-		AllowInsecureEndpoint:  raw.AllowInsecureEndpoint,
-		CABundlePath:           firstNonEmpty(raw.CABundlePath, getEnv("HORIZON_CA_BUNDLE_PATH")),
-		ProxyURL:               raw.ProxyURL,
-		Profile:                raw.Profile,
-		Owner:                  raw.Owner,
-		Team:                   raw.Team,
-		ContactEmail:           raw.ContactEmail,
-		DNStrategy:             strings.TrimSpace(raw.DNStrategy),
-		DNTemplate:             raw.DNTemplate,
-		Labels:                 raw.Labels,
-		AllowedTrustDomains:    raw.AllowedTrustDomains,
-		RevokePreviousOnRotate: raw.RevokePreviousOnRotate,
-		RevocationReason:       strings.ToUpper(strings.TrimSpace(raw.RevocationReason)),
-		MetricsAddr:            strings.TrimSpace(raw.MetricsAddr),
+		Endpoint:              raw.Endpoint,
+		AllowInsecureEndpoint: raw.AllowInsecureEndpoint,
+		CABundlePath:          firstNonEmpty(raw.CABundlePath, getEnv("HORIZON_CA_BUNDLE_PATH")),
+		ProxyURL:              raw.ProxyURL,
+		Profile:               raw.Profile,
+		Owner:                 raw.Owner,
+		Team:                  raw.Team,
+		ContactEmail:          raw.ContactEmail,
+		DNStrategy:            strings.TrimSpace(raw.DNStrategy),
+		DNTemplate:            raw.DNTemplate,
+		Labels:                raw.Labels,
+		AllowedTrustDomains:   raw.AllowedTrustDomains,
+		MetricsAddr:           strings.TrimSpace(raw.MetricsAddr),
 	}
 
 	// endpoint
@@ -240,17 +233,6 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	if cfg.DNTemplate != "" && !isStandardDNStrategy(cfg.DNStrategy) {
 		// custom literal in dn_strategy combined with dn_template is ambiguous
 		addFatal("dn_strategy %q cannot be combined with a non-empty dn_template", cfg.DNStrategy)
-	}
-
-	// revocation
-	if cfg.RevokePreviousOnRotate {
-		if cfg.RevocationReason == "" {
-			addFatal("revocation_reason is required when revoke_previous_on_rotate = true")
-		} else if !isValidRevocationReason(cfg.RevocationReason) {
-			addFatal("revocation_reason %q is not a valid Horizon revocation reason", cfg.RevocationReason)
-		}
-	} else if cfg.RevocationReason != "" {
-		addWarn("revocation_reason is set but revoke_previous_on_rotate is false; reason will be ignored")
 	}
 
 	// timeouts and retries
@@ -330,23 +312,6 @@ func isStandardDNStrategy(s string) bool {
 		return true
 	}
 	return false
-}
-
-// validRevocationReasons is the set of values accepted by Horizon's
-// ValidateRevocationReason. Mirrored locally to avoid pulling the model only
-// for this single check; the reference list is enforced in unit tests.
-var validRevocationReasons = map[string]struct{}{
-	"UNSPECIFIED":          {},
-	"KEYCOMPROMISE":        {},
-	"CACOMPROMISE":         {},
-	"AFFILIATIONCHANGED":   {},
-	"SUPERSEDED":           {},
-	"CESSATIONOFOPERATION": {},
-}
-
-func isValidRevocationReason(s string) bool {
-	_, ok := validRevocationReasons[s]
-	return ok
 }
 
 func hasFatal(diags []Diagnostic) bool {

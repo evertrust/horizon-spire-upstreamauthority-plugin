@@ -33,34 +33,30 @@ password_auth {
 
 Only one primary authentication mode is permitted. Pick one block and remove the other.
 
-### 4. `revocation_reason is required when revoke_previous_on_rotate = true`
-
-When opting into plugin-driven revocation, set the reason explicitly. Acceptable values are `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`.
-
-### 5. `Horizon profile returned status=pending`
+### 4. `Horizon profile returned status=pending`
 
 The plugin only consumes profiles that auto-approve enrollment requests. If your profile has a manual approval step, the plugin returns `FailedPrecondition` and SPIRE Server blocks rotation. Either:
 
 - Configure the Horizon profile to auto-approve, or
 - Use a separate profile dedicated to the SPIRE plugin.
 
-### 6. `last chain entry is not a self-signed CA`
+### 5. `last chain entry is not a self-signed CA`
 
 Horizon's `/api/v1/rfc5280/tc` returned a chain whose final entry is not self-signed. The plugin refuses to promote a non-anchor to `UpstreamX509Roots`. Verify the issuing CA in Horizon is configured correctly (the chain must terminate at a self-signed root).
 
-### 7. `metrics_addr is not a valid host:port listen address`
+### 6. `metrics_addr is not a valid host:port listen address`
 
 `metrics_addr` requires a numeric port. Use `127.0.0.1:9090`, not `localhost:prometheus`. Bind to a loopback interface unless the host network is trusted; the metrics expose certificate issuance cadence and rate.
 
-### 8. `EADDRINUSE` from the metrics listener on Configure
+### 7. `EADDRINUSE` from the metrics listener on Configure
 
 The plugin shuts down the previous metrics listener before binding the new one, so a Configure RPC with the same `metrics_addr` should succeed. If the address is held by another process, Configure fails. Either change `metrics_addr` to a free port or stop the conflicting process.
 
-### 9. `client_key is required for mTLS authentication`
+### 8. `client_key is required for mTLS authentication`
 
 Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set. If you supply one via env (`HORIZON_CLIENT_CERT_PATH`) and one via HCL, the plugin still requires both to be non-empty.
 
-### 10. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
+### 9. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
 
 When Horizon rejects a submit, the plugin extracts the structured fields from Horizon's JSON error envelope (`error`, `message`, `title`, `detail`) and appends them to the error returned to SPIRE Server. Example log line:
 

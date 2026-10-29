@@ -4,9 +4,9 @@ This document covers every field accepted by the Horizon SPIRE UpstreamAuthority
 
 ## Scope
 
-The plugin's only job is to obtain (and optionally revoke) the **SPIRE intermediate CA** through Horizon. SPIRE Server signs every X.509 SVID locally with that intermediate's private key. Workload SVIDs are never submitted to Horizon and never appear in the Horizon UI.
+The plugin's only job is to obtain the **SPIRE intermediate CA** through Horizon. SPIRE Server signs every X.509 SVID locally with that intermediate's private key. Workload SVIDs are never submitted to Horizon and never appear in the Horizon UI.
 
-Configuration in this document therefore controls the intermediate CA lifecycle (which Horizon profile mints it, what labels it carries, how rotation and revocation behave). It does not affect SVID signing, validity, or selectors. Those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
+Configuration in this document therefore controls how the intermediate CA is obtained (which Horizon profile mints it, what labels it carries, how the plugin reaches Horizon). It does not affect SVID signing, validity, or selectors. Those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
 
 ## Top-level fields
 
@@ -26,8 +26,6 @@ Configuration in this document therefore controls the intermediate CA lifecycle 
 | `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
-| `revoke_previous_on_rotate` | bool     | no       | When `true`, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation. Default `false`.            |
-| `revocation_reason`         | string   | yes when revoking | Horizon revocation reason. One of `UNSPECIFIED`, `KEYCOMPROMISE`, `CACOMPROMISE`, `AFFILIATIONCHANGED`, `SUPERSEDED`, `CESSATIONOFOPERATION`. |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
 | `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). Default `3`.                                              |
 | `retry_backoff`             | duration | no       | Base delay for exponential backoff. Default `1s`.                                                                                     |
@@ -52,8 +50,6 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 | `client_key_path`  | yes      | `HORIZON_CLIENT_KEY_PATH`      |
 
 PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake.
-
-Revocation requests reuse the same authenticated identity as issuance. The plugin does not hold the private key of the SPIRE intermediate it asks Horizon to issue, so a JWT proof-of-possession revocation channel is not feasible.
 
 ## Subject DN
 
@@ -196,7 +192,7 @@ UpstreamAuthority "horizon" {
 }
 ```
 
-### mTLS with revoke-on-rotate
+### mTLS with a trust-domain allowlist
 
 ```hcl
 UpstreamAuthority "horizon" {
@@ -213,9 +209,6 @@ UpstreamAuthority "horizon" {
         }
 
         ca_bundle_path = "/etc/spire/horizon-ca.pem"
-
-        revoke_previous_on_rotate = true
-        revocation_reason         = "SUPERSEDED"
 
         allowed_trust_domains = ["example.org", "internal.example.org"]
     }

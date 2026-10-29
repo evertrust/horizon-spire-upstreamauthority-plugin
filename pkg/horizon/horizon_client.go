@@ -177,15 +177,8 @@ type EnrollResult struct {
 	Status         string // approved, pending, denied, ...
 }
 
-// RevokeRequest carries the inputs for a WebRA revoke submission.
-type RevokeRequest struct {
-	CertificateID  string
-	CertificatePEM string
-	Reason         string
-}
-
 // Client is the surface the plugin uses to talk to Horizon. It is small on
-// purpose: fakes used in unit tests only need to satisfy these three methods.
+// purpose: fakes used in unit tests only need to satisfy these two methods.
 type Client interface {
 	// SubmitEnroll submits a WebRA enroll request and returns the issued
 	// certificate plus its chain. The chain is fetched from
@@ -195,10 +188,6 @@ type Client interface {
 	// GetRequest fetches a Horizon request by ID. Used to surface async
 	// states.
 	GetRequest(ctx context.Context, id string) (*EnrollResult, error)
-
-	// SubmitRevoke submits a WebRA revoke request for a previously issued
-	// certificate identified by Horizon ID.
-	SubmitRevoke(ctx context.Context, req RevokeRequest) error
 }
 
 // horizonAPIClient is the adapter implementing Client on top of the
@@ -287,36 +276,6 @@ func (c *horizonAPIClient) GetRequest(ctx context.Context, id string) (*EnrollRe
 		return nil, fmt.Errorf("get request: %w", err)
 	}
 	return decodeEnrollResponse(respBytes)
-}
-
-// SubmitRevoke submits a WebRA revoke request for the certificate identified
-// in req. A non-2xx HTTP status from Horizon is returned as an error so the
-// caller can decide whether to ignore or surface it.
-func (c *horizonAPIClient) SubmitRevoke(ctx context.Context, req RevokeRequest) error {
-	if req.CertificateID == "" && req.CertificatePEM == "" {
-		return errors.New("revoke request must carry a certificate ID or PEM")
-	}
-	payload := map[string]any{
-		"module":   "webra",
-		"workflow": "revoke",
-		"template": map[string]any{
-			"revocationReason": req.Reason,
-		},
-	}
-	if req.CertificateID != "" {
-		payload["certificateId"] = req.CertificateID
-	}
-	if req.CertificatePEM != "" {
-		payload["certificatePem"] = req.CertificatePEM
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal revoke request: %w", err)
-	}
-	if _, err := c.do(ctx, http.MethodPost, "/api/v1/requests/submit", body); err != nil {
-		return fmt.Errorf("submit revoke: %w", err)
-	}
-	return nil
 }
 
 func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]string, error) {

@@ -26,11 +26,11 @@ import (
 
 // FakeHorizon is a minimal in-memory Horizon stub. It serves:
 //
-//   - POST /api/v1/requests/submit         (WebRA enroll and revoke)
+//   - POST /api/v1/requests/submit         (WebRA enroll)
 //   - GET  /api/v1/rfc5280/tc/{pem}        (trust chain by leaf PEM)
 //
 // Tests configure response behaviour via the public fields, then read counters
-// and the LastSubmitBody / LastRevokeBody fields for assertions.
+// and the LastSubmitBody field for assertions.
 type FakeHorizon struct {
 	srv *httptest.Server
 
@@ -41,21 +41,16 @@ type FakeHorizon struct {
 	IntKey       *ecdsa.PrivateKey
 
 	// IssueCounts and bodies, guarded by mtx.
-	mtx              sync.Mutex
-	submitCalls      int
-	revokeCalls      int
-	tcCalls          int
-	LastSubmitBody   map[string]any
-	LastRevokeBody   map[string]any
-	LastSubmitWfl    string
-	LastRevokeReason string
-	LastCertID       string
+	mtx            sync.Mutex
+	submitCalls    int
+	tcCalls        int
+	LastSubmitBody map[string]any
+	LastSubmitWfl  string
 
 	// Behaviour switches.
 	SubmitStatusCode int    // override for /api/v1/requests/submit (default 201)
 	SubmitErrorBody  []byte // optional explicit error body for non-2xx
 	SubmitPending    bool   // when true, response certificate is nil (pending workflow)
-	RevokeStatusCode int    // override for revoke submit (default 201)
 	TCStatusCode     int    // override for /api/v1/rfc5280/tc (default 200)
 
 	// LeafOverride lets a test inject a custom leaf certificate PEM rather than
@@ -93,13 +88,6 @@ func (f *FakeHorizon) SubmitCalls() int {
 	return f.submitCalls
 }
 
-// RevokeCalls returns the count of revoke submissions.
-func (f *FakeHorizon) RevokeCalls() int {
-	f.mtx.Lock()
-	defer f.mtx.Unlock()
-	return f.revokeCalls
-}
-
 // TCCalls returns the count of /api/v1/rfc5280/tc fetches.
 func (f *FakeHorizon) TCCalls() int {
 	f.mtx.Lock()
@@ -135,79 +123,55 @@ func (f *FakeHorizon) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	workflow, _ := body["workflow"].(string)
 
 	f.mtx.Lock()
-	switch workflow {
-	case "revoke":
-		f.revokeCalls++
-		f.LastRevokeBody = body
-		f.LastRevokeReason = ""
-		if tpl, ok := body["template"].(map[string]any); ok {
-			if reason, ok := tpl["revocationReason"].(string); ok {
-				f.LastRevokeReason = reason
-			}
-		}
-		if cid, ok := body["certificateId"].(string); ok {
-			f.LastCertID = cid
-		}
-		status := f.RevokeStatusCode
-		f.mtx.Unlock()
-		if status == 0 {
-			status = http.StatusCreated
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"_id":"revoke-1","module":"webra","workflow":"revoke","status":"approved"}`))
-		return
-	default:
-		f.submitCalls++
-		f.LastSubmitBody = body
-		f.LastSubmitWfl = workflow
-		status := f.SubmitStatusCode
-		errBody := f.SubmitErrorBody
-		pending := f.SubmitPending
-		leafOverride := f.LeafOverride
-		f.mtx.Unlock()
-		if status == 0 {
-			status = http.StatusCreated
-		}
-		if status >= 400 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			if errBody != nil {
-				_, _ = w.Write(errBody)
-			} else {
-				_, _ = w.Write([]byte(`{"error":"synthetic","message":"forced by test"}`))
-			}
-			return
-		}
-
-		var leafPEM string
-		if leafOverride != "" {
-			leafPEM = leafOverride
-		} else if !pending {
-			leafPEM = f.signCSRFromBody(body)
-		}
-
-		resp := map[string]any{
-			"_id":      "req-1",
-			"module":   "webra",
-			"workflow": "enroll",
-			"profile":  body["profile"],
-			"holderId": "holder-1",
-		}
-		if pending {
-			resp["status"] = "pending"
-		} else {
-			resp["status"] = "approved"
-			resp["certificate"] = map[string]any{
-				"_id":         "cert-1",
-				"certificate": leafPEM,
-				"dn":          "CN=spire-intermediate",
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(resp)
+	f.submitCalls++
+	f.LastSubmitBody = body
+	f.LastSubmitWfl = workflow
+	status := f.SubmitStatusCode
+	errBody := f.SubmitErrorBody
+	pending := f.SubmitPending
+	leafOverride := f.LeafOverride
+	f.mtx.Unlock()
+	if status == 0 {
+		status = http.StatusCreated
 	}
+	if status >= 400 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if errBody != nil {
+			_, _ = w.Write(errBody)
+		} else {
+			_, _ = w.Write([]byte(`{"error":"synthetic","message":"forced by test"}`))
+		}
+		return
+	}
+
+	var leafPEM string
+	if leafOverride != "" {
+		leafPEM = leafOverride
+	} else if !pending {
+		leafPEM = f.signCSRFromBody(body)
+	}
+
+	resp := map[string]any{
+		"_id":      "req-1",
+		"module":   "webra",
+		"workflow": "enroll",
+		"profile":  body["profile"],
+		"holderId": "holder-1",
+	}
+	if pending {
+		resp["status"] = "pending"
+	} else {
+		resp["status"] = "approved"
+		resp["certificate"] = map[string]any{
+			"_id":         "cert-1",
+			"certificate": leafPEM,
+			"dn":          "CN=spire-intermediate",
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (f *FakeHorizon) handleTC(w http.ResponseWriter, _ *http.Request) {

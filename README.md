@@ -131,9 +131,8 @@ The Go version requirement applies only when building from source. Binary releas
 ## Features
 
 - **WebRA-driven issuance.** Profiles in Horizon control CA selection, validity, signing algorithm, and approval workflow. The plugin does not encode policy.
-- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive. Revocation reuses the issuance identity.
+- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive.
 - **Defense-in-depth at the SPIRE boundary.** CSR signature verification, optional trust-domain allowlist, self-signed-CA verification on the trust anchor.
-- **Optional revoke-on-rotate.** Off by default. When enabled, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation.
 - **Resilience.** Configurable HTTP timeout, jittered exponential backoff for retries, request size cap.
 - **Observability.** UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition with mint counter, mint duration histogram, and Horizon request counter.
 - **Horizon-native metadata.** Operator label templates can reference `${spire.trust_domain}`, `${spire.spire_role}`, `${spire.issued_by}`, and `${spire.plugin_version}` to populate Horizon labels with SPIRE-derived values at mint time.
