@@ -4,10 +4,20 @@
 package horizon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestHTTPStatusErrorWithoutEnvelope(t *testing.T) {
@@ -197,4 +207,84 @@ func TestSanitizeFieldDropsInvalidUTF8(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Errorf("sanitizeField returned invalid UTF-8: %q", got)
 	}
+}
+
+// noSleepRetryPolicy allows maxRetries retries without sleeping for real.
+func noSleepRetryPolicy(maxRetries int) *retryPolicy {
+	clock := newFakeClock()
+	return &retryPolicy{
+		maxRetries: maxRetries,
+		baseDelay:  time.Millisecond,
+		now:        clock.now,
+		sleep:      clock.sleep,
+		jitter:     fixedJitter(0),
+	}
+}
+
+// The blocker this guards: Horizon issues, the HTTP client times out waiting
+// for the response, and a resent CSR would issue a second CA certificate.
+func TestSubmitEnrollNotResentAfterClientTimeout(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		// Draining the body lets the server notice the client hanging up;
+		// release bounds the wait if it does not.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) }) // runs before srv.Close
+
+	hc := srv.Client()
+	hc.Timeout = 50 * time.Millisecond
+	c := &horizonAPIClient{hc: hc, baseURL: srv.URL, retry: noSleepRetryPolicy(3)}
+
+	_, err := c.SubmitEnroll(context.Background(), EnrollRequest{})
+	var sent *requestSentError
+	require.ErrorAs(t, err, &sent)
+	require.Equal(t, int32(1), hits.Load(), "a submission that reached Horizon must not be resent")
+}
+
+func TestSubmitEnrollRetriedWhenNeverSent(t *testing.T) {
+	t.Parallel()
+
+	var dials atomic.Int32
+	hc := &http.Client{Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+		},
+	}}
+	c := &horizonAPIClient{hc: hc, baseURL: "http://horizon.invalid", retry: noSleepRetryPolicy(3)}
+
+	_, err := c.SubmitEnroll(context.Background(), EnrollRequest{})
+	require.Error(t, err)
+	var sent *requestSentError
+	require.False(t, errors.As(err, &sent))
+	require.Equal(t, int32(4), dials.Load(), "a request that never left must be retried")
+}
+
+func TestDoRetriesReadOnlyRequestOn5xx(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := &horizonAPIClient{hc: srv.Client(), baseURL: srv.URL, retry: noSleepRetryPolicy(3)}
+
+	_, err := c.do(context.Background(), http.MethodGet, "/api/v1/requests/req-1", nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), hits.Load())
 }

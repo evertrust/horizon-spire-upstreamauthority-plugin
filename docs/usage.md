@@ -27,7 +27,7 @@ Configuration in this document therefore controls how the intermediate CA is obt
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
-| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). Default `3`.                                              |
+| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). The enrollment submission is retried only when it never reached Horizon (DNS, connection or TLS failure), never after. Default `3`. |
 | `retry_backoff`             | duration | no       | Base delay for exponential backoff. Default `1s`.                                                                                     |
 | `metrics_addr`              | string   | no       | Optional `host:port` for the Prometheus exposition endpoint. When unset, no listener is started.                                      |
 
