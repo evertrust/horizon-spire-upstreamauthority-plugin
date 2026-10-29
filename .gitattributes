@@ -1,5 +1,4 @@
 * text=auto eol=lf
 *.go text eol=lf
-Makefile text eol=lf
 *.{yaml,yml} text eol=lf
 *.md text eol=lf
