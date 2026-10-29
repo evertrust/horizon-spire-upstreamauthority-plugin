@@ -37,7 +37,7 @@ type Plugin struct {
 	hooks struct {
 		getEnv           func(string) string
 		readFile         readFileFunc
-		newHorizonClient func(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error)
+		newHorizonClient func(cfg *horizon.Configuration, serviceAccount *serviceAccountAuth, retry *retryPolicy, metrics *metricsServer) (Client, error)
 	}
 }
 
@@ -94,13 +94,13 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
 	}
 
-	primaryHC, err := buildPrimaryAuth(cfg, p.hooks.readFile)
+	primaryHC, serviceAccount, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
 		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
 	retry := defaultRetryPolicy(cfg)
-	primaryClient, err := p.hooks.newHorizonClient(primaryHC, retry, metrics)
+	primaryClient, err := p.hooks.newHorizonClient(primaryHC, serviceAccount, retry, metrics)
 	if err != nil {
 		shutdownAll(metrics)
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
@@ -312,6 +312,8 @@ func primaryAuthLabel(cfg *Config) string {
 		return "password"
 	case cfg.CertAuth != nil:
 		return "cert"
+	case cfg.ServiceAccountAuth != nil:
+		return "service_account"
 	default:
 		return "none"
 	}

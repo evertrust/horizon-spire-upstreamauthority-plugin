@@ -201,6 +201,10 @@ type horizonAPIClient struct {
 	baseURL string
 	headers map[string]string
 
+	// serviceAccount is set with service_account_auth: its token is read
+	// for each request, so it cannot live in the static headers.
+	serviceAccount *serviceAccountAuth
+
 	// Optional resilience and observability: when nil, do() falls back to a
 	// no-retry, no-metrics behaviour so unit tests bypassing the plugin do
 	// not need to wire these up.
@@ -209,8 +213,9 @@ type horizonAPIClient struct {
 }
 
 // newHorizonAPIClientWithObservability is the production constructor used by
-// Plugin.Configure. retry and metrics may be nil to disable each feature.
-func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error) {
+// Plugin.Configure. serviceAccount is nil unless service_account_auth is set;
+// retry and metrics may be nil to disable each feature.
+func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAccount *serviceAccountAuth, retry *retryPolicy, metrics *metricsServer) (Client, error) {
 	if cfg == nil {
 		return nil, errors.New("horizon configuration is nil")
 	}
@@ -225,11 +230,12 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *ret
 		headers[k] = v
 	}
 	return &horizonAPIClient{
-		hc:      cfg.HTTPClient,
-		baseURL: strings.TrimRight(cfg.Servers[0].URL, "/"),
-		headers: headers,
-		retry:   retry,
-		metrics: metrics,
+		hc:             cfg.HTTPClient,
+		baseURL:        strings.TrimRight(cfg.Servers[0].URL, "/"),
+		headers:        headers,
+		serviceAccount: serviceAccount,
+		retry:          retry,
+		metrics:        metrics,
 	}, nil
 }
 
@@ -422,6 +428,17 @@ func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body
 	}
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
+	}
+	if c.serviceAccount != nil {
+		// A token that cannot be read fails the attempt before anything is
+		// sent; the error is not retryable.
+		token, err := c.serviceAccount.token()
+		if err != nil {
+			c.observeRequest(path, "error")
+			return nil, err
+		}
+		req.Header.Set(serviceAccountHeader, c.serviceAccount.name)
+		req.Header.Set(serviceAccountTokenHeader, token)
 	}
 	if rid := requestIDFromContext(ctx); rid != "" {
 		req.Header.Set(requestIDHeader, rid)

@@ -58,7 +58,7 @@ func newPluginWithFakes(t *testing.T, files map[string][]byte) (*Plugin, *client
 		}
 		return append([]byte(nil), b...), nil
 	}
-	p.hooks.newHorizonClient = func(_ *horizon.Configuration, _ *retryPolicy, _ *metricsServer) (Client, error) {
+	p.hooks.newHorizonClient = func(_ *horizon.Configuration, _ *serviceAccountAuth, _ *retryPolicy, _ *metricsServer) (Client, error) {
 		return ledger.next(), nil
 	}
 	return p, ledger
@@ -168,7 +168,7 @@ func TestConfigureFactoryErrorReturnsInternal(t *testing.T) {
 	p.SetLogger(hclog.NewNullLogger())
 	p.hooks.getEnv = func(string) string { return "" }
 	p.hooks.readFile = func(string) ([]byte, error) { return nil, errors.New("not used") }
-	p.hooks.newHorizonClient = func(*horizon.Configuration, *retryPolicy, *metricsServer) (Client, error) {
+	p.hooks.newHorizonClient = func(*horizon.Configuration, *serviceAccountAuth, *retryPolicy, *metricsServer) (Client, error) {
 		return nil, errors.New("synthetic factory failure")
 	}
 

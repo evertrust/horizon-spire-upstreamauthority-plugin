@@ -14,7 +14,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,11 +89,26 @@ func mintCSR(t *testing.T, trustDomain string) []byte {
 func configurePluginWithFakeHorizon(t *testing.T, hclExtra string) (*Plugin, *testutil.FakeHorizon) {
 	t.Helper()
 	fh := testutil.NewFakeHorizon(t)
+	noFiles := func(string) ([]byte, error) { return nil, errors.New("no file") }
+	p := configurePluginAgainst(t, fh, noFiles, `
+password_auth {
+  api_id  = "id"
+  api_key = "key"
+}
+`+hclExtra)
+	return p, fh
+}
+
+// configurePluginAgainst configures a plugin pointed at fh with hclBody
+// (authentication block plus any extra settings), reading files through
+// readFile.
+func configurePluginAgainst(t *testing.T, fh *testutil.FakeHorizon, readFile readFileFunc, hclBody string) *Plugin {
+	t.Helper()
 
 	p := New()
 	p.SetLogger(hclog.NewNullLogger())
 	p.hooks.getEnv = func(string) string { return "" }
-	p.hooks.readFile = func(string) ([]byte, error) { return nil, errors.New("no file") }
+	p.hooks.readFile = readFile
 	// Use the real horizon-go adapter so we exercise the production HTTP path
 	// against the FakeHorizon stub server.
 	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
@@ -99,16 +117,22 @@ func configurePluginWithFakeHorizon(t *testing.T, hclExtra string) (*Plugin, *te
 endpoint                = %q
 allow_insecure_endpoint = true
 profile                 = "spire-intermediate-ca"
-password_auth {
-  api_id  = "id"
-  api_key = "key"
-}
 %s
-`, fh.URL(), hclExtra)
+`, fh.URL(), hclBody)
 
 	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{HclConfiguration: hcl})
 	require.NoError(t, err)
-	return p, fh
+	return p
+}
+
+// serviceAccountHCL is a service_account_auth block for the token at path.
+func serviceAccountHCL(path string) string {
+	return fmt.Sprintf(`
+service_account_auth {
+  name       = "spire-server"
+  token_path = %q
+}
+`, path)
 }
 
 func TestMintHappyPath(t *testing.T) {
@@ -237,6 +261,57 @@ func TestMintPendingStatus(t *testing.T) {
 
 	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+}
+
+func TestMintServiceAccountAuth(t *testing.T) {
+	t.Parallel()
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("header.first.signature\n"), 0o600))
+	fh := testutil.NewFakeHorizon(t)
+	p := configurePluginAgainst(t, fh, os.ReadFile, serviceAccountHCL(tokenPath))
+
+	mintAndDrain(t, p, mintCSR(t, "example.org"))
+	// Rotated in place, as the kubelet does with a projected token.
+	require.NoError(t, os.WriteFile(tokenPath, []byte("header.second.signature\n"), 0o600))
+	mintAndDrain(t, p, mintCSR(t, "example.org"))
+
+	auths := fh.RequestAuths()
+	require.Len(t, auths, 4, "each mint submits, then fetches the trust chain")
+	for i, a := range auths {
+		want := "header.first.signature"
+		if i >= 2 {
+			want = "header.second.signature"
+		}
+		require.Equal(t, "spire-server", a.ServiceAccount, a.Path)
+		require.Equal(t, want, a.Token, a.Path)
+		require.Empty(t, a.APIID, a.Path)
+		require.Empty(t, a.Authorization, "%s: Authorization would trigger Horizon's CSRF check", a.Path)
+	}
+}
+
+func TestMintServiceAccountTokenGoneAfterConfigure(t *testing.T) {
+	t.Parallel()
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("header.payload.signature"), 0o600))
+	var reads atomic.Int32
+	countingRead := func(path string) ([]byte, error) {
+		if path == tokenPath {
+			reads.Add(1)
+		}
+		return os.ReadFile(path)
+	}
+	fh := testutil.NewFakeHorizon(t)
+	p := configurePluginAgainst(t, fh, countingRead, serviceAccountHCL(tokenPath)+`
+max_retries   = 3
+retry_backoff = "1ms"
+`)
+	require.NoError(t, os.Remove(tokenPath))
+
+	stream := newFakeStream(context.Background())
+	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: mintCSR(t, "example.org")}, stream)
+	require.Error(t, err)
+	require.Empty(t, fh.RequestAuths(), "nothing may reach Horizon without a token")
+	require.Equal(t, int32(2), reads.Load(), "one read at Configure, one by the mint: a missing token is not retried")
 }
 
 func mintAndDrain(t *testing.T, p *Plugin, csr []byte) {
