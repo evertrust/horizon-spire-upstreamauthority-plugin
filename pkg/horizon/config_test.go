@@ -46,7 +46,6 @@ password_auth {
 				require.Equal(t, defaultTimeout, cfg.Timeout)
 				require.Equal(t, defaultMaxRetries, cfg.MaxRetries)
 				require.Equal(t, defaultRetryBackoff, cfg.RetryBackoff)
-				require.False(t, cfg.RevokePreviousOnRotate)
 			},
 		},
 		{
@@ -208,41 +207,6 @@ cert_auth {}
 			assertCfg: func(t *testing.T, cfg *Config) {
 				require.Equal(t, "/etc/ca.pem", cfg.CABundlePath)
 			},
-		},
-		{
-			name: "revoke_previous_on_rotate without reason is fatal",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-`,
-			expectFatal: true,
-			fatalSub:    "revocation_reason is required",
-		},
-		{
-			name: "invalid revocation_reason is fatal",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "BOGUS"
-`,
-			expectFatal: true,
-			fatalSub:    "is not a valid Horizon revocation reason",
-		},
-		{
-			name: "valid revocation_reason normalised to upper case",
-			hcl: baseHCL + `
-revoke_previous_on_rotate = true
-revocation_reason         = "superseded"
-`,
-			assertCfg: func(t *testing.T, cfg *Config) {
-				require.Equal(t, "SUPERSEDED", cfg.RevocationReason)
-				require.True(t, cfg.RevokePreviousOnRotate)
-			},
-		},
-		{
-			name: "revocation_reason without revoke_previous_on_rotate warns",
-			hcl: baseHCL + `
-revocation_reason = "SUPERSEDED"
-`,
-			warnSub: "will be ignored",
 		},
 		{
 			name: "invalid timeout is fatal",

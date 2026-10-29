@@ -89,7 +89,7 @@ sequenceDiagram
 
 ## Quickstart
 
-1. Until `v0.1.0` is tagged, build from source: `make build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. After tagging, signed release binaries will be published on the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page. Copy the binary to the SPIRE plugin directory.
+1. Until `v0.1.0` is tagged, build from source: `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. After tagging, signed release binaries will be published on the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page. Copy the binary to the SPIRE plugin directory.
 2. Compute the SHA-256 checksum of the binary and remember it.
 3. Add the following block to `server.conf`:
 
@@ -131,9 +131,8 @@ The Go version requirement applies only when building from source. Binary releas
 ## Features
 
 - **WebRA-driven issuance.** Profiles in Horizon control CA selection, validity, signing algorithm, and approval workflow. The plugin does not encode policy.
-- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive. Revocation reuses the issuance identity.
+- **Authentication.** Local-account password (`X-Api-ID` / `X-Api-Key`) or mTLS. Mutually exclusive.
 - **Defense-in-depth at the SPIRE boundary.** CSR signature verification, optional trust-domain allowlist, self-signed-CA verification on the trust anchor.
-- **Optional revoke-on-rotate.** Off by default. When enabled, the plugin best-effort revokes the previous SPIRE intermediate after a successful rotation.
 - **Resilience.** Configurable HTTP timeout, jittered exponential backoff for retries, request size cap.
 - **Observability.** UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition with mint counter, mint duration histogram, and Horizon request counter.
 - **Horizon-native metadata.** Operator label templates can reference `${spire.trust_domain}`, `${spire.spire_role}`, `${spire.issued_by}`, and `${spire.plugin_version}` to populate Horizon labels with SPIRE-derived values at mint time.
@@ -149,13 +148,16 @@ The Go version requirement applies only when building from source. Binary releas
 
 ## Building from source
 
+The toolchain is pinned in `mise.toml` and installed by [mise](https://mise.jdx.dev):
+
 ```bash
 git clone https://github.com/evertrust/horizon-spire-upstreamauthority-plugin.git
 cd horizon-spire-upstreamauthority-plugin
-make ci
+mise install
+mise run check
 ```
 
-`make ci` runs `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. `make build` produces the plugin binary in `bin/`.
+`mise run check` runs the same gate as CI: `go mod tidy -diff`, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. `mise run build` produces the plugin binary in `bin/`.
 
 ## License
 

@@ -168,6 +168,33 @@ func TestRetryRunRetriesNetworkError(t *testing.T) {
 	require.Equal(t, 2, attempts)
 }
 
+func TestRetryRunDoesNotRetrySentRequest(t *testing.T) {
+	t.Parallel()
+
+	clock := newFakeClock()
+	rp := &retryPolicy{
+		maxRetries: 3,
+		baseDelay:  10 * time.Millisecond,
+		now:        clock.now,
+		sleep:      clock.sleep,
+		jitter:     fixedJitter(0),
+	}
+	// Both would be retried unwrapped.
+	for _, inner := range []error{
+		&httpStatusError{code: http.StatusServiceUnavailable},
+		&net.OpError{Op: "read", Err: errors.New("connection reset by peer")},
+	} {
+		attempts := 0
+		err := rp.run(context.Background(), func(_ context.Context) error {
+			attempts++
+			return &requestSentError{err: inner}
+		})
+		require.ErrorIs(t, err, inner)
+		require.Equal(t, 1, attempts, "inner=%v", inner)
+	}
+	require.Empty(t, clock.recordedSleeps())
+}
+
 func TestRetryShouldRetryStatusBuckets(t *testing.T) {
 	t.Parallel()
 	rp := &retryPolicy{}

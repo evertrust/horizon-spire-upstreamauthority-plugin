@@ -23,21 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@v4
         with:
-          go-version-file: go.mod
           cache: true
-      - name: Install gosec
-        # The official securego/gosec action ships its own docker image which
-        # is built with an older Go toolchain; running it against a module
-        # declaring go 1.27 fails with "go: go.mod requires go >= 1.27.0".
-        # go install uses the runner's toolchain so the version stays in sync.
-        # v2.30.0 is the first release whose x/tools (v0.52.0) reads Go 1.27
-        # export data; v2.29.0 fails with "export data version 5 is greater
-        # than maximum supported version 4".
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+      # Not the securego/gosec action: its docker image carries its own,
+      # older toolchain. mise.toml pins gosec next to the Go it must read.
       - name: Run gosec
-        run: gosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./...
+        run: mise run gosec
       - name: Upload SARIF
         if: always()
         uses: github/codeql-action/upload-sarif@v4
@@ -50,11 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@v4
         with:
-          go-version-file: go.mod
           cache: true
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - name: Run govulncheck
-        run: govulncheck ./...
+        run: mise run govulncheck

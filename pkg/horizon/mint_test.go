@@ -138,7 +138,6 @@ func TestMintHappyPath(t *testing.T) {
 	// Submit body assertions.
 	require.Equal(t, 1, fh.SubmitCalls())
 	require.Equal(t, "enroll", fh.LastSubmitWfl)
-	require.Equal(t, 0, fh.RevokeCalls(), "revoke is opt-in")
 	tpl := fh.LastSubmitBody["template"].(map[string]any)
 	require.Contains(t, tpl["csr"].(string), "BEGIN CERTIFICATE REQUEST")
 	_, hasLabels := tpl["labels"]
@@ -214,6 +213,21 @@ func TestMintHorizonError(t *testing.T) {
 	require.Equal(t, codes.Internal, status.Code(err))
 }
 
+func TestMintDoesNotResubmitAfterHorizonError(t *testing.T) {
+	t.Parallel()
+	p, fh := configurePluginWithFakeHorizon(t, `
+max_retries   = 3
+retry_backoff = "1ms"
+`)
+	fh.SubmitStatusCode = http.StatusServiceUnavailable
+	csr := mintCSR(t, "example.org")
+	stream := newFakeStream(context.Background())
+
+	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.Equal(t, 1, fh.SubmitCalls(), "a submission that reached Horizon must not be resent")
+}
+
 func TestMintPendingStatus(t *testing.T) {
 	t.Parallel()
 	p, fh := configurePluginWithFakeHorizon(t, "")
@@ -223,24 +237,6 @@ func TestMintPendingStatus(t *testing.T) {
 
 	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-}
-
-func TestRevokeOnRotate(t *testing.T) {
-	t.Parallel()
-	p, fh := configurePluginWithFakeHorizon(t, `
-revoke_previous_on_rotate = true
-revocation_reason         = "SUPERSEDED"
-`)
-	csr := mintCSR(t, "example.org")
-
-	// First mint: no previous cert ID, so no revoke.
-	mintAndDrain(t, p, csr)
-	require.Equal(t, 0, fh.RevokeCalls(), "first mint has no previous cert to revoke")
-
-	// Second mint: previous cert ID was recorded; revoke fires once.
-	mintAndDrain(t, p, csr)
-	require.Equal(t, 1, fh.RevokeCalls())
-	require.Equal(t, "SUPERSEDED", fh.LastRevokeReason)
 }
 
 func mintAndDrain(t *testing.T, p *Plugin, csr []byte) {

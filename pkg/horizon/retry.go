@@ -40,8 +40,8 @@ func defaultRetryPolicy(cfg *Config) *retryPolicy {
 
 // run invokes op until it returns nil, the configured retry budget is
 // exhausted, or the context is cancelled. Only transient failures are
-// retried; non-retryable errors (4xx other than 408/429, validation errors)
-// surface immediately.
+// retried; non-retryable errors (4xx other than 408/429, validation errors,
+// failures of a request that already reached Horizon) surface immediately.
 func (p *retryPolicy) run(ctx context.Context, op func(context.Context) error) error {
 	var attempt int
 	for {
@@ -60,11 +60,29 @@ func (p *retryPolicy) run(ctx context.Context, op func(context.Context) error) e
 	}
 }
 
+// requestSentError marks a failure that happened after a request Horizon
+// must not process twice had reached the wire. Horizon may already have acted
+// on it, so shouldRetry treats it as terminal whatever the underlying error.
+type requestSentError struct{ err error }
+
+func (e *requestSentError) Error() string {
+	return e.err.Error() + "; not retried, the request had already reached Horizon"
+}
+
+func (e *requestSentError) Unwrap() error { return e.err }
+
 // shouldRetry classifies an error as transient (retryable) or terminal.
-// Network-level errors and HTTP 5xx (plus 408 Request Timeout and 429 Too
-// Many Requests) are retryable; everything else is terminal.
+// A requestSentError is terminal. Otherwise network-level errors and HTTP
+// 5xx (plus 408 Request Timeout and 429 Too Many Requests) are retryable;
+// everything else is terminal.
 func (p *retryPolicy) shouldRetry(err error) bool {
 	if err == nil {
+		return false
+	}
+	// Checked first: a wrapped 503 or timeout still matches the branches
+	// below through Unwrap.
+	var sent *requestSentError
+	if errors.As(err, &sent) {
 		return false
 	}
 	var hse *httpStatusError

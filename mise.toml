@@ -1,0 +1,139 @@
+# Toolchain and tasks.
+#
+# mise pins the toolchain and runs every task: there is no Makefile. A clone
+# gets the Go and the analysis tools CI uses, rather than whatever is on the
+# machine, and CI installs the same versions through jdx/mise-action and runs
+# the same tasks. A new command is a task in this file.
+#
+#   mise install        install the pinned tools
+#   mise run check      what CI gates on: tidy, vet, lint, tests, scan
+#   mise tasks          list every task
+
+[tools]
+# The toolchain builds, tests and releases use. go.mod's directive is the
+# minimum the code needs; this pin is the patch release that ships. 1.27.3
+# carries the crypto/x509 fix for GO-2026-6809, which govulncheck reports as
+# reachable through the metrics server on 1.27.2.
+go = "1.27.3"
+# golangci-lint and gosec type-check the code with their own copy of
+# golang.org/x/tools, and an x/tools older than the toolchain cannot read its
+# export data ("export data version 5 is greater than maximum supported
+# version 4"): gosec v2.29.0 and golangci-lint v2.13.2 fail that way on Go
+# 1.27.3. Both pins below carry x/tools v0.52.0. Move them with the Go pin.
+"go:github.com/golangci/golangci-lint/v2/cmd/golangci-lint" = "2.15.0"
+"go:github.com/securego/gosec/v2/cmd/gosec" = "2.30.0"
+# Only the binary is pinned: the vulnerability database is fetched live on
+# every run.
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
+goreleaser = "2.19.0"
+
+[env]
+# Use the pinned toolchain or fail. Without this, a go.mod directive bumped
+# past the pin makes the go command download a newer toolchain on its own, and
+# the pin above stops meaning anything.
+GOTOOLCHAIN = "local"
+
+# ---------------------------------------------------------------------------
+# Build and test
+# ---------------------------------------------------------------------------
+
+[tasks.build]
+description = "Build the plugin binary into bin/"
+run = [
+  "mkdir -p bin",
+  'go build -ldflags "-s -w -X main.version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o bin/horizon-spire-upstreamauthority-plugin ./cmd/horizon-spire-upstreamauthority-plugin',
+]
+
+[tasks.test]
+description = "Unit tests under the race detector, coverage profile in coverage.out"
+run = "go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./..."
+
+[tasks.coverage]
+description = "Write coverage.html and print the total"
+depends = ["test"]
+run = [
+  "go tool cover -html=coverage.out -o coverage.html",
+  "go tool cover -func=coverage.out | tail -n 1",
+]
+
+[tasks.vet]
+description = "go vet"
+run = "go vet ./..."
+
+[tasks.lint]
+description = "golangci-lint, configured in .golangci.yml"
+run = "golangci-lint run --timeout=5m ./..."
+
+# Both modules: test/spirehost replaces the parent module, so a parent change
+# can leave it untidy without touching any of its files.
+[tasks.tidy]
+description = "go mod tidy in both modules"
+run = [
+  "go mod tidy",
+  "cd test/spirehost && go mod tidy",
+]
+
+[tasks.tidy-check]
+description = "Fail if go.mod or go.sum is not tidy, in either module"
+run = [
+  "go mod tidy -diff",
+  "cd test/spirehost && go mod tidy -diff",
+]
+
+# scripts/fuzz.sh tolerates the Go toolchain deadline race (golang/go#72088):
+# a run that fails with "context deadline exceeded" but wrote no reproducer is
+# treated as a pass; any real finding or other failure still fails.
+[tasks.fuzz]
+description = "Run each fuzz target for FUZZTIME (default 30s), stop at the first failure"
+run = '''
+for t in FuzzParseDNTemplate FuzzSplitDNFields FuzzDecodeOne FuzzParseChain; do
+  FUZZTIME="${FUZZTIME:-30s}" scripts/fuzz.sh ./pkg/horizon/ "$t" || exit 1
+done
+'''
+
+# A separate module so the github.com/spiffe/spire dependency tree never lands
+# in the production go.mod.
+[tasks.spire-host]
+description = "SPIRE plugin-host conformance test (test/spirehost module)"
+dir = "{{config_root}}/test/spirehost"
+run = "go test -tags=spire_host -race -count=1 ./..."
+
+[tasks.e2e]
+description = "End-to-end tests against a Horizon container (Docker, HORIZON_LICENSE, mongoimport)"
+run = "go test -tags=e2e -race -count=1 -timeout=20m ./test/e2e/..."
+
+# ---------------------------------------------------------------------------
+# Security scan
+# ---------------------------------------------------------------------------
+
+# Same flags locally and in CI. gosec fails on a finding and on a package it
+# cannot load, and nothing here hides either: the Makefile ran
+# `gosec -quiet ./... || true`, which reported a scan that could not read the
+# code as clean. scan.yml uploads gosec.sarif to code scanning.
+[tasks.gosec]
+description = "gosec, text on stdout and SARIF in gosec.sarif"
+run = "gosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./..."
+
+[tasks.govulncheck]
+description = "govulncheck against the live vulnerability database"
+run = "govulncheck ./..."
+
+[tasks.scan]
+description = "gosec and govulncheck"
+depends = ["gosec", "govulncheck"]
+
+# ---------------------------------------------------------------------------
+# Gate, release, housekeeping
+# ---------------------------------------------------------------------------
+
+[tasks.check]
+description = "What CI gates on: tidy, vet, lint, unit tests, gosec, govulncheck"
+depends = ["tidy-check", "vet", "lint", "test", "scan"]
+
+[tasks.release]
+description = "Publish the release for the current tag with goreleaser (release.yml, needs GITHUB_TOKEN)"
+run = "goreleaser release --clean"
+
+[tasks.clean]
+description = "Remove build, coverage and scan outputs"
+run = "rm -rf bin dist coverage.out coverage.html gosec.sarif"

@@ -12,8 +12,10 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	horizon "github.com/evertrust/horizon-go/v2"
@@ -177,15 +179,8 @@ type EnrollResult struct {
 	Status         string // approved, pending, denied, ...
 }
 
-// RevokeRequest carries the inputs for a WebRA revoke submission.
-type RevokeRequest struct {
-	CertificateID  string
-	CertificatePEM string
-	Reason         string
-}
-
 // Client is the surface the plugin uses to talk to Horizon. It is small on
-// purpose: fakes used in unit tests only need to satisfy these three methods.
+// purpose: fakes used in unit tests only need to satisfy these two methods.
 type Client interface {
 	// SubmitEnroll submits a WebRA enroll request and returns the issued
 	// certificate plus its chain. The chain is fetched from
@@ -195,10 +190,6 @@ type Client interface {
 	// GetRequest fetches a Horizon request by ID. Used to surface async
 	// states.
 	GetRequest(ctx context.Context, id string) (*EnrollResult, error)
-
-	// SubmitRevoke submits a WebRA revoke request for a previously issued
-	// certificate identified by Horizon ID.
-	SubmitRevoke(ctx context.Context, req RevokeRequest) error
 }
 
 // horizonAPIClient is the adapter implementing Client on top of the
@@ -244,19 +235,21 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, retry *ret
 
 // SubmitEnroll submits an enroll request and fetches the trust chain.
 //
-// Retry semantics: the underlying do() retries transient HTTP failures
-// (5xx, 408, 429, network errors). If Horizon stored the certificate before
-// returning a transient failure, the retried submission produces a duplicate
-// enroll request. WebRA does not expose an idempotency token, so this is
-// at-least-once semantics. Operators that cannot tolerate ghost pending
-// requests should set max_retries = 0.
+// Retry semantics: WebRA has no idempotency key, so the submission goes
+// through submit and is never resent once it reached Horizon; only failures
+// before that (DNS, dial, TLS handshake) are retried. A failure after Horizon
+// may have issued (an error status, a timeout or dropped connection while
+// waiting for the response, an unreadable response, a failed trust-chain
+// fetch) returns an error without the certificate, and SPIRE's next mint
+// attempt submits a new request. The plugin never resubmits a CSR itself, but
+// each failed SPIRE attempt can still leave one issued certificate in Horizon.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
 	body, err := json.Marshal(buildSubmitEnrollPayload(req))
 	if err != nil {
 		return nil, fmt.Errorf("marshal enroll request: %w", err)
 	}
 
-	respBytes, err := c.do(ctx, http.MethodPost, "/api/v1/requests/submit", body)
+	respBytes, err := c.submit(ctx, "/api/v1/requests/submit", body)
 	if err != nil {
 		return nil, fmt.Errorf("submit enroll: %w", err)
 	}
@@ -287,36 +280,6 @@ func (c *horizonAPIClient) GetRequest(ctx context.Context, id string) (*EnrollRe
 		return nil, fmt.Errorf("get request: %w", err)
 	}
 	return decodeEnrollResponse(respBytes)
-}
-
-// SubmitRevoke submits a WebRA revoke request for the certificate identified
-// in req. A non-2xx HTTP status from Horizon is returned as an error so the
-// caller can decide whether to ignore or surface it.
-func (c *horizonAPIClient) SubmitRevoke(ctx context.Context, req RevokeRequest) error {
-	if req.CertificateID == "" && req.CertificatePEM == "" {
-		return errors.New("revoke request must carry a certificate ID or PEM")
-	}
-	payload := map[string]any{
-		"module":   "webra",
-		"workflow": "revoke",
-		"template": map[string]any{
-			"revocationReason": req.Reason,
-		},
-	}
-	if req.CertificateID != "" {
-		payload["certificateId"] = req.CertificateID
-	}
-	if req.CertificatePEM != "" {
-		payload["certificatePem"] = req.CertificatePEM
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal revoke request: %w", err)
-	}
-	if _, err := c.do(ctx, http.MethodPost, "/api/v1/requests/submit", body); err != nil {
-		return fmt.Errorf("submit revoke: %w", err)
-	}
-	return nil
 }
 
 func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]string, error) {
@@ -382,6 +345,7 @@ func buildTrustChainMultipart(leafPEM string) ([]byte, string, error) {
 // configured, transient failures are retried with jittered backoff before the
 // error is returned. The body is sent with Content-Type application/json
 // when non-empty; callers needing a different Content-Type use doWithType.
+// Requests Horizon must not process twice go through submit instead.
 func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	return c.doWithType(ctx, method, path, body, "application/json")
 }
@@ -389,21 +353,52 @@ func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []b
 // doWithType is the variant of do that lets the caller pin the Content-Type
 // header (used for multipart/form-data uploads such as /rfc5280/tc).
 func (c *horizonAPIClient) doWithType(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, error) {
-	var (
-		respBody []byte
-		runErr   error
-	)
+	return c.withRetry(ctx, func(ctx context.Context) ([]byte, error) {
+		return c.doOnce(ctx, method, path, body, contentType)
+	})
+}
+
+// submit POSTs a request Horizon must not process twice, such as a WebRA
+// enroll submission. A failure is retried only while the request has not
+// reached the wire (DNS, dial, TLS handshake, proxy CONNECT). Once the
+// transport has written the request headers, a failure is wrapped in
+// requestSentError and returned as is, because Horizon may already have acted
+// on it. WroteHeaders fires when the headers are handed to the connection's
+// buffered writer, possibly before they are flushed, so the check errs
+// towards treating a request as sent.
+func (c *horizonAPIClient) submit(ctx context.Context, path string, body []byte) ([]byte, error) {
+	return c.withRetry(ctx, func(ctx context.Context) ([]byte, error) {
+		// Declared per attempt so a retry never inherits an earlier
+		// attempt's flag. The transport calls the hook from its own
+		// goroutine.
+		var sent atomic.Bool
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteHeaders: func() { sent.Store(true) },
+		})
+		respBody, err := c.doOnce(ctx, http.MethodPost, path, body, "application/json")
+		if err != nil && sent.Load() {
+			return nil, &requestSentError{err: err}
+		}
+		return respBody, err
+	})
+}
+
+// withRetry runs attempt under the retry policy when one is configured and
+// returns the response body of the last attempt.
+func (c *horizonAPIClient) withRetry(ctx context.Context, attempt func(context.Context) ([]byte, error)) ([]byte, error) {
+	var respBody []byte
 	op := func(ctx context.Context) error {
 		var err error
-		respBody, err = c.doOnce(ctx, method, path, body, contentType)
+		respBody, err = attempt(ctx)
 		return err
 	}
+	var err error
 	if c.retry != nil {
-		runErr = c.retry.run(ctx, op)
+		err = c.retry.run(ctx, op)
 	} else {
-		runErr = op(ctx)
+		err = op(ctx)
 	}
-	return respBody, runErr
+	return respBody, err
 }
 
 // doOnce performs a single HTTP attempt without retries. The metrics layer is

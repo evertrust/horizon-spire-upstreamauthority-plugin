@@ -43,10 +43,11 @@ This guide covers installing the Horizon SPIRE UpstreamAuthority plugin alongsid
    cd horizon-spire-upstreamauthority-plugin
    ```
 
-2. Build with the bundled Makefile:
+2. Build with [mise](https://mise.jdx.dev), which installs the Go toolchain pinned in `mise.toml`:
 
    ```bash
-   make build
+   mise install
+   mise run build
    ```
 
 3. The binary lands at `bin/horizon-spire-upstreamauthority-plugin`. Install it the same way as the release binary in Option 1.

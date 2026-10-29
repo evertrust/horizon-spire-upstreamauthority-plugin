@@ -11,10 +11,10 @@ Pre-release validation against a real Horizon environment is in progress; `v0.1.
 ### Added
 
 - SPIRE Server `UpstreamAuthority` plugin implementing `MintX509CAAndSubscribe` end to end against Evertrust Horizon's WebRA enrollment workflow.
-- Authentication: `password_auth` or `cert_auth` for issuance. Revocation reuses the issuance identity.
+- Authentication: `password_auth` or `cert_auth` for issuance.
 - Defense-in-depth at the SPIRE boundary: CSR signature verification, optional `allowed_trust_domains` allowlist, self-signed-CA verification on the trust anchor.
-- Optional revoke-on-rotate: best-effort revoke of the previous SPIRE intermediate after a successful rotation, gated on `revoke_previous_on_rotate`.
 - Resilience: configurable HTTP timeout, jittered exponential backoff retries on transient failures (HTTP 5xx, 408, 429, network errors), 4 MiB response body cap.
+- The enrollment submission is never resent once it reached Horizon, since WebRA has no idempotency key: a timeout or error after sending fails the mint instead of submitting the CSR again. A failed mint can still leave one issued certificate in Horizon when SPIRE retries.
 - Observability: UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition behind `metrics_addr` with `horizon_spire_mint_total`, `horizon_spire_mint_duration_seconds`, and `horizon_spire_horizon_request_total`.
 - Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin does not inject built-in labels of its own.
 - Trust chain fetch via `multipart/form-data` POST to `/api/v1/rfc5280/tc` per the `horizon-go/v2` SDK contract, with a path-parameter GET fallback bounded by a 6 KiB URL-length cap.

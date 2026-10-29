@@ -31,7 +31,7 @@ We aim to:
 In scope:
 
 - The plugin binary released from this repository.
-- Configuration handling, authentication, request building, response parsing, and revocation paths.
+- Configuration handling, authentication, request building, and response parsing.
 - Build and release pipelines hosted in this repository.
 
 Out of scope:
@@ -56,5 +56,5 @@ A STRIDE-light walkthrough of the trust boundaries:
 ## Operational guidance
 
 - Bind `metrics_addr` to `127.0.0.1` or `[::1]` unless an authenticated reverse proxy fronts it. The exposed metrics include certificate issuance cadence and Horizon error rates.
-- Rotate the SPIRE-side Horizon credentials whenever a SPIRE Server is decommissioned or replaced. The plugin is stateless across restarts other than the in-memory `previousCertID` tracker, which is reset on every Configure.
-- Keep `revoke_previous_on_rotate = false` unless Horizon's own lifecycle automation does not already revoke superseded SPIRE intermediates. When enabling, the plugin issues the revoke against Horizon using the same identity it used to enroll; ensure that identity has revoke permissions on the relevant Horizon profile.
+- Rotate the SPIRE-side Horizon credentials whenever a SPIRE Server is decommissioned or replaced. The plugin keeps no state beyond its configuration.
+- The plugin never revokes certificates, so its Horizon identity only needs permission to enroll on the SPIRE profile. To retire a compromised SPIRE intermediate, run `spire-server upstreamauthority taint` and then `spire-server upstreamauthority revoke`, then revoke the certificate in Horizon. Revoking it in Horizon first breaks every SVID SPIRE is still signing with it.
