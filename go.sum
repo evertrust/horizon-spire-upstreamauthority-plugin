@@ -37,8 +37,8 @@ github.com/docker/go-units v0.5.0 h1:69rxXcBk27SvSaaxTtLh/8llcHD8vYHT7WSdRZ/jvr4
 github.com/docker/go-units v0.5.0/go.mod h1:fgPhTUdO+D/Jk86RDLlptpiXQzgHJF7gydDDbaIK4Dk=
 github.com/ebitengine/purego v0.10.1 h1:dewVBCBT2GaMu1SrNTYxQhgQBethzfhiwvZiLGP/qyY=
 github.com/ebitengine/purego v0.10.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
-github.com/evertrust/horizon-go/v2 v2.11.2 h1:Tf63B0ydfsJjvurUAkAi0refUkavjStOA5iOk9IOGQE=
-github.com/evertrust/horizon-go/v2 v2.11.2/go.mod h1:aja5H+GKD47IW+1FoEY9fO9Qc+2H0tmNBxENj4UfbFQ=
+github.com/evertrust/horizon-go/v2 v2.11.3 h1:4sYGMERS0s1Le63g/yhtzQ/k8cU8ByJc0AGfzRdD8lc=
+github.com/evertrust/horizon-go/v2 v2.11.3/go.mod h1:aja5H+GKD47IW+1FoEY9fO9Qc+2H0tmNBxENj4UfbFQ=
 github.com/fatih/color v1.13.0/go.mod h1:kLAiJbzzSOZDVNGyDpeOxJ47H46qBXwg5ILebYFFOfk=
 github.com/fatih/color v1.19.0 h1:Zp3PiM21/9Ld6FzSKyL5c/BULoe/ONr9KlbYVOfG8+w=
 github.com/fatih/color v1.19.0/go.mod h1:zNk67I0ZUT1bEGsSGyCZYZNrHuTkJJB+r6Q9VuMi0LE=
