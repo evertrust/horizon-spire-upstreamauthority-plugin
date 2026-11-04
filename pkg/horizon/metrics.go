@@ -61,7 +61,7 @@ func newMetricsServer(addr string, logger hclog.Logger) (*metricsServer, error) 
 		requestTotal: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "horizon_spire_horizon_request_total",
-				Help: "Number of HTTP requests issued to Horizon, grouped by API path and HTTP status.",
+				Help: "Number of HTTP requests issued to Horizon, grouped by API route (path template) and HTTP status.",
 			},
 			[]string{"path", "status"},
 		),

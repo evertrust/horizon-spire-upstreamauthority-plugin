@@ -26,18 +26,12 @@ import (
 type fakeClient struct {
 	id           string
 	enrollCalls  int32
-	getCalls     int32
 	enrollResult *EnrollResult
 	enrollErr    error
 }
 
 func (f *fakeClient) SubmitEnroll(_ context.Context, _ EnrollRequest) (*EnrollResult, error) {
 	atomic.AddInt32(&f.enrollCalls, 1)
-	return f.enrollResult, f.enrollErr
-}
-
-func (f *fakeClient) GetRequest(_ context.Context, _ string) (*EnrollResult, error) {
-	atomic.AddInt32(&f.getCalls, 1)
 	return f.enrollResult, f.enrollErr
 }
 

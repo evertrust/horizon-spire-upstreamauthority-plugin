@@ -15,9 +15,10 @@ Pre-release validation against a real Horizon environment is in progress; `v0.1.
 - Defense-in-depth at the SPIRE boundary: CSR signature verification, optional `allowed_trust_domains` allowlist, self-signed-CA verification on the trust anchor.
 - Resilience: configurable HTTP timeout, jittered exponential backoff retries on transient failures (HTTP 5xx, 408, 429, network errors), 4 MiB response body cap.
 - The enrollment submission is never resent once it reached Horizon, since WebRA has no idempotency key: a timeout or error after sending fails the mint instead of submitting the CSR again. A failed mint can still leave one issued certificate in Horizon when SPIRE retries.
-- Observability: UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition behind `metrics_addr` with `horizon_spire_mint_total`, `horizon_spire_mint_duration_seconds`, and `horizon_spire_horizon_request_total`.
+- Observability: UUIDv4 correlation ID per mint propagated as `X-Request-Id`, optional Prometheus exposition behind `metrics_addr` with `horizon_spire_mint_total`, `horizon_spire_mint_duration_seconds`, and `horizon_spire_horizon_request_total` labelled by route template.
 - Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin does not inject built-in labels of its own.
 - Trust chain fetch via `multipart/form-data` POST to `/api/v1/rfc5280/tc` per the `horizon-go/v2` SDK contract, with a path-parameter GET fallback bounded by a 6 KiB URL-length cap.
+- Horizon calls go through the `horizon-go/v2` generated client, with typed request bodies and typed responses. A response the `horizon-go` model rejects (a missing field the model requires, a status value it does not know) is read for the few fields the plugin needs and logged as a warning instead of failing the mint, because Horizon has already issued by then.
 - Test infrastructure: race-clean unit tests, Go fuzz targets for the parsers, testcontainers-go end-to-end harness against a real Horizon `2.8` instance with vendored fixtures, SPIRE plugin-host conformance smoke test isolated in a sub-module.
 
 [Unreleased]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/compare/main...HEAD

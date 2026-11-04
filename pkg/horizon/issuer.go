@@ -111,7 +111,7 @@ func buildSubject(cfg *Config, csr *x509.CertificateRequest) ([]SubjectElement, 
 		// No DN element to populate; let Horizon's profile decide.
 		return nil, nil
 	}
-	return []SubjectElement{{Element: "cn.1", Type: "CN", Value: value}}, nil
+	return []SubjectElement{{Element: "cn.1", Value: value}}, nil
 }
 
 // pickDNValue extracts a single string from the CSR according to the given
@@ -164,7 +164,6 @@ func parseDNTemplate(tpl string) ([]SubjectElement, error) {
 		counts[typ]++
 		out = append(out, SubjectElement{
 			Element: fmt.Sprintf("%s.%d", strings.ToLower(typ), counts[typ]),
-			Type:    typ,
 			Value:   val,
 		})
 	}
