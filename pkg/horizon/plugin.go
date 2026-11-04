@@ -206,6 +206,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		// in SPIRE Server logs.
 		return status.Errorf(codes.Internal, "%v", err)
 	}
+	if result.Lenient {
+		logger.Warn("Horizon response did not match the horizon-go model; read only the fields the plugin needs",
+			"cert_id", result.CertificateID, "status", result.Status)
+	}
 
 	switch result.Status {
 	case "approved", "completed":

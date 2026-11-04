@@ -4,6 +4,7 @@
 package horizon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -166,6 +167,12 @@ func TestMintHappyPath(t *testing.T) {
 	require.Contains(t, tpl["csr"].(string), "BEGIN CERTIFICATE REQUEST")
 	_, hasLabels := tpl["labels"]
 	require.False(t, hasLabels, "no operator labels configured: template must omit labels")
+
+	auths := fh.RequestAuths()
+	require.Len(t, auths, 2, "submit, then the trust chain")
+	for _, a := range auths {
+		require.Equal(t, "id", a.APIID, "%s: password_auth must reach Horizon", a.Path)
+	}
 }
 
 func TestMintLabelTemplate(t *testing.T) {
@@ -261,6 +268,19 @@ func TestMintPendingStatus(t *testing.T) {
 
 	err := p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csr}, stream)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+}
+
+// A Horizon response the horizon-go model rejects still mints, and the
+// plugin warns so the mismatch between Horizon and the model gets noticed.
+func TestMintWarnsOnLenientResponse(t *testing.T) {
+	t.Parallel()
+	p, fh := configurePluginWithFakeHorizon(t, "")
+	fh.MinimalResponses = true
+	var logs bytes.Buffer
+	p.SetLogger(hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn}))
+
+	mintAndDrain(t, p, mintCSR(t, "example.org"))
+	require.Contains(t, logs.String(), "did not match the horizon-go model")
 }
 
 func TestMintServiceAccountAuth(t *testing.T) {

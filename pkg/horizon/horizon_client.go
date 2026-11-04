@@ -9,22 +9,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime/multipart"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
 	horizon "github.com/evertrust/horizon-go/v2"
+	"github.com/evertrust/horizon-go/v2/models"
+	"github.com/evertrust/horizon-go/v2/utils"
 )
 
-// maxHorizonResponseBytes caps the size of any Horizon HTTP response we will
-// read into memory. Large responses are truncated with an explicit error so a
-// runaway server cannot exhaust plugin memory.
-const maxHorizonResponseBytes = 4 << 20 // 4 MiB
+// Route labels of the Horizon operations the plugin calls. Metrics and error
+// messages name the operation, never the concrete path: the trust-chain GET
+// carries the whole leaf PEM in its path.
+const (
+	routeRequestSubmit = "/api/v1/requests/submit"
+	routeTrustChain    = "/api/v1/rfc5280/tc"
+	routeTrustChainPEM = "/api/v1/rfc5280/tc/{pem}"
+)
+
+// userAgent identifies the plugin to Horizon in place of horizon-go's
+// generator default.
+const userAgent = "horizon-spire-upstreamauthority-plugin"
 
 // horizonErrorBodyFieldMax caps the length of each field copied out of a
 // Horizon JSON error envelope into an httpStatusError. The cap keeps log
@@ -162,10 +172,10 @@ type EnrollRequest struct {
 	Labels       map[string]string
 }
 
-// SubjectElement is one entry of a Horizon Subject DN template.
+// SubjectElement is one entry of a Horizon Subject DN template. Element names
+// the DN attribute and its 1-based index, such as "cn.1" or "ou.2".
 type SubjectElement struct {
 	Element string
-	Type    string
 	Value   string
 }
 
@@ -177,44 +187,49 @@ type EnrollResult struct {
 	CertificatePEM string
 	ChainPEM       []string
 	Status         string // approved, pending, denied, ...
+
+	// Lenient is set when a Horizon response did not match its horizon-go
+	// model and the plugin read only the fields it needs from it instead.
+	// The enrollment is not failed for it, because Horizon has already
+	// issued by then; the plugin logs it so the mismatch gets noticed.
+	Lenient bool
 }
 
 // Client is the surface the plugin uses to talk to Horizon. It is small on
-// purpose: fakes used in unit tests only need to satisfy these two methods.
+// purpose: fakes used in unit tests only need to satisfy this method.
 type Client interface {
 	// SubmitEnroll submits a WebRA enroll request and returns the issued
-	// certificate plus its chain. The chain is fetched from
-	// /api/v1/rfc5280/tc using the leaf PEM.
+	// certificate plus its chain, fetched from /api/v1/rfc5280/tc.
 	SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error)
-
-	// GetRequest fetches a Horizon request by ID. Used to surface async
-	// states.
-	GetRequest(ctx context.Context, id string) (*EnrollResult, error)
 }
 
-// horizonAPIClient is the adapter implementing Client on top of the
-// horizon-go/v2 generated configuration. We only need the configured HTTP
-// client and base URL plus the default headers, so we issue raw requests
-// rather than depending on the OpenAPI-generated request wrappers.
+// horizonAPIClient implements Client on the horizon-go generated API client.
+// It adds what the generated client does not do: retries that never resend
+// an enrollment, a bound on response size, metrics, correlation IDs, and
+// error messages that keep only sanitised fields of a Horizon error body.
 type horizonAPIClient struct {
-	hc      *http.Client
-	baseURL string
-	headers map[string]string
+	api *horizon.APIClient
 
-	// serviceAccount is set with service_account_auth: its token is read
-	// for each request, so it cannot live in the static headers.
+	// serviceAccount is set with service_account_auth. horizon-go reads its
+	// token through the request context on every request.
 	serviceAccount *serviceAccountAuth
 
-	// Optional resilience and observability: when nil, do() falls back to a
+	// Optional resilience and observability: when nil, calls fall back to a
 	// no-retry, no-metrics behaviour so unit tests bypassing the plugin do
 	// not need to wire these up.
 	retry   *retryPolicy
 	metrics *metricsServer
 }
 
+// operation runs one horizon-go call and returns its HTTP response and
+// error. The decoded value, if any, is captured by the closure.
+type operation func(ctx context.Context) (*http.Response, error)
+
 // newHorizonAPIClientWithObservability is the production constructor used by
-// Plugin.Configure. serviceAccount is nil unless service_account_auth is set;
-// retry and metrics may be nil to disable each feature.
+// Plugin.Configure. cfg carries the transport and authentication built by
+// buildPrimaryAuth and is not modified. serviceAccount is nil unless
+// service_account_auth is set; retry and metrics may be nil to disable each
+// feature.
 func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAccount *serviceAccountAuth, retry *retryPolicy, metrics *metricsServer) (Client, error) {
 	if cfg == nil {
 		return nil, errors.New("horizon configuration is nil")
@@ -225,14 +240,33 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 	if len(cfg.Servers) == 0 {
 		return nil, errors.New("horizon configuration has no server URL")
 	}
-	headers := make(map[string]string, len(cfg.DefaultHeader))
-	for k, v := range cfg.DefaultHeader {
-		headers[k] = v
+	if cfg.Debug {
+		// horizon-go dumps every request and response to the standard
+		// logger in debug mode, credentials included.
+		return nil, errors.New("horizon configuration has Debug set, which would log credentials")
 	}
+
+	// Wrap the transport last: horizon-go's SetCertAuth, applied by
+	// buildPrimaryAuth, expects HTTPClient.Transport to be an *http.Transport.
+	base := cfg.HTTPClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	hc := *cfg.HTTPClient
+	hc.Transport = &horizonTransport{base: base}
+
+	apiCfg := *cfg
+	apiCfg.HTTPClient = &hc
+	apiCfg.UserAgent = userAgent
+	// The configured endpoint is authoritative: horizon-go's Scheme and Host
+	// would otherwise override its scheme and host on every request, and
+	// NewConfiguration defaults Scheme to "https".
+	apiCfg.Scheme = ""
+	apiCfg.Host = ""
+	apiCfg.Servers = horizon.ServerConfigurations{{URL: strings.TrimRight(cfg.Servers[0].URL, "/")}}
+
 	return &horizonAPIClient{
-		hc:             cfg.HTTPClient,
-		baseURL:        strings.TrimRight(cfg.Servers[0].URL, "/"),
-		headers:        headers,
+		api:            horizon.NewAPIClient(&apiCfg),
 		serviceAccount: serviceAccount,
 		retry:          retry,
 		metrics:        metrics,
@@ -249,77 +283,88 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 // fetch) returns an error without the certificate, and SPIRE's next mint
 // attempt submits a new request. The plugin never resubmits a CSR itself, but
 // each failed SPIRE attempt can still leave one issued certificate in Horizon.
+// For the same reason a response the horizon-go model rejects is read
+// leniently rather than failed: see enrollResult.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
-	body, err := json.Marshal(buildSubmitEnrollPayload(req))
-	if err != nil {
-		return nil, fmt.Errorf("marshal enroll request: %w", err)
-	}
+	ctx = c.withAuth(ctx)
+	body := models.WebRAEnrollRequestOnSubmitAsRequestSubmitRequest(buildSubmitEnrollRequest(req))
 
-	respBytes, err := c.submit(ctx, "/api/v1/requests/submit", body)
+	var typed *models.RequestSubmit201Response
+	undecoded, err := c.submit(ctx, routeRequestSubmit, func(ctx context.Context) (*http.Response, error) {
+		v, resp, err := c.api.RequestAPI.RequestSubmit(ctx).RequestSubmitRequest(body).Execute()
+		typed = v
+		return resp, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("submit enroll: %w", err)
 	}
 
-	parsed, err := decodeEnrollResponse(respBytes)
+	result, err := enrollResult(typed, undecoded)
 	if err != nil {
 		return nil, err
 	}
 
-	if parsed.Status == "approved" || parsed.Status == "completed" {
-		chain, err := c.fetchChain(ctx, parsed.CertificatePEM)
+	if result.Status == "approved" || result.Status == "completed" {
+		chain, lenient, err := c.fetchChain(ctx, result.CertificatePEM)
 		if err != nil {
 			return nil, fmt.Errorf("fetch trust chain: %w", err)
 		}
-		parsed.ChainPEM = chain
+		result.ChainPEM = chain
+		result.Lenient = result.Lenient || lenient
 	}
-	return parsed, nil
+	return result, nil
 }
 
-// GetRequest fetches a request by its Horizon ID and returns the same
-// EnrollResult shape used by SubmitEnroll.
-func (c *horizonAPIClient) GetRequest(ctx context.Context, id string) (*EnrollResult, error) {
-	if id == "" {
-		return nil, errors.New("request id is empty")
+// withAuth attaches the service account, when configured, to ctx. horizon-go
+// reads the token for each request it prepares, so a token rotated in place
+// is picked up, and a token that cannot be read fails the attempt before
+// anything is sent.
+func (c *horizonAPIClient) withAuth(ctx context.Context) context.Context {
+	if c.serviceAccount == nil {
+		return ctx
 	}
-	respBytes, err := c.do(ctx, http.MethodGet, "/api/v1/requests/"+url.PathEscape(id), nil)
-	if err != nil {
-		return nil, fmt.Errorf("get request: %w", err)
-	}
-	return decodeEnrollResponse(respBytes)
+	return horizon.WithServiceAccount(ctx, c.serviceAccount.name, c.serviceAccount.token)
 }
 
-func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]string, error) {
+// fetchChain returns the trust chain of leafPEM and whether it had to be read
+// leniently.
+func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]string, bool, error) {
 	if leafPEM == "" {
-		return nil, errors.New("empty leaf PEM")
+		return nil, false, errors.New("empty leaf PEM")
 	}
 	// Horizon's POST /api/v1/rfc5280/tc expects multipart/form-data with the
 	// leaf PEM under an "x509" form field. The path-parameter GET form
 	// remains available as a fallback when the multipart upload route is
 	// blocked (404 or 405) on a stripped-down deployment.
-	body, contentType, err := buildTrustChainMultipart(leafPEM)
-	if err != nil {
-		return nil, fmt.Errorf("build trust chain request: %w", err)
-	}
-	respBytes, err := c.doWithType(ctx, http.MethodPost, "/api/v1/rfc5280/tc", body, contentType)
+	var typed []models.CFCertificateResponse
+	undecoded, err := c.do(ctx, http.MethodPost, routeTrustChain, func(ctx context.Context) (*http.Response, error) {
+		v, resp, err := c.api.Rfc5280API.Rfc5280TcFile(ctx).X509([]byte(leafPEM)).Execute()
+		typed = v
+		return resp, err
+	})
 	if err != nil {
 		var hse *httpStatusError
 		if !errors.As(err, &hse) || (hse.code != http.StatusNotFound && hse.code != http.StatusMethodNotAllowed) {
-			return nil, err
+			return nil, false, err
 		}
 		// GET fallback embeds the URL-encoded PEM in the request line. Cap
 		// at maxChainGETPathBytes so a large leaf certificate cannot produce
 		// a request that proxies (or Horizon itself) silently truncate or
 		// reject with 414. Typical leaf PEMs are well under this bound.
-		escaped := url.PathEscape(leafPEM)
-		if len(escaped) > maxChainGETPathBytes {
-			return nil, fmt.Errorf("trust chain GET fallback path %d bytes exceeds %d byte limit; multipart POST returned %w", len(escaped), maxChainGETPathBytes, err)
+		// horizon-go escapes the path parameter the same way.
+		if n := len(url.PathEscape(leafPEM)); n > maxChainGETPathBytes {
+			return nil, false, fmt.Errorf("trust chain GET fallback path %d bytes exceeds %d byte limit; multipart POST returned %w", n, maxChainGETPathBytes, err)
 		}
-		respBytes, err = c.do(ctx, http.MethodGet, "/api/v1/rfc5280/tc/"+escaped, nil)
+		undecoded, err = c.do(ctx, http.MethodGet, routeTrustChainPEM, func(ctx context.Context) (*http.Response, error) {
+			v, resp, err := c.api.Rfc5280API.Rfc5280TcPem(ctx, leafPEM).Execute()
+			typed = v
+			return resp, err
+		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return decodeChainResponse(respBytes)
+	return chainResult(typed, undecoded)
 }
 
 // maxChainGETPathBytes bounds the URL-encoded PEM length on the GET fallback
@@ -327,53 +372,31 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 // nginx and similar reverse proxies while leaving room for the route prefix.
 const maxChainGETPathBytes = 6 * 1024
 
-// buildTrustChainMultipart returns the multipart/form-data body and matching
-// Content-Type header (with boundary) for a Horizon /rfc5280/tc upload. The
-// PEM is sent under the "x509" field per the horizon-go SDK contract.
-func buildTrustChainMultipart(leafPEM string) ([]byte, string, error) {
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	w, err := mw.CreateFormFile("x509", "leaf.pem")
-	if err != nil {
-		return nil, "", err
-	}
-	if _, err := w.Write([]byte(leafPEM)); err != nil {
-		return nil, "", err
-	}
-	if err := mw.Close(); err != nil {
-		return nil, "", err
-	}
-	return buf.Bytes(), mw.FormDataContentType(), nil
-}
-
-// do issues an HTTP request, applies default headers, returns the response
-// body, and converts non-2xx status codes into errors. When a retry policy is
-// configured, transient failures are retried with jittered backoff before the
-// error is returned. The body is sent with Content-Type application/json
-// when non-empty; callers needing a different Content-Type use doWithType.
-// Requests Horizon must not process twice go through submit instead.
-func (c *horizonAPIClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	return c.doWithType(ctx, method, path, body, "application/json")
-}
-
-// doWithType is the variant of do that lets the caller pin the Content-Type
-// header (used for multipart/form-data uploads such as /rfc5280/tc).
-func (c *horizonAPIClient) doWithType(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, error) {
-	return c.withRetry(ctx, func(ctx context.Context) ([]byte, error) {
-		return c.doOnce(ctx, method, path, body, contentType)
+// do runs a read-only operation under the retry policy. Transient failures
+// are retried with jittered backoff before the error is returned. Requests
+// Horizon must not process twice go through submit instead.
+func (c *horizonAPIClient) do(ctx context.Context, method, route string, op operation) ([]byte, error) {
+	var undecoded []byte
+	err := c.withRetry(ctx, func(ctx context.Context) error {
+		var err error
+		undecoded, err = c.call(ctx, method, route, op)
+		return err
 	})
+	return undecoded, err
 }
 
-// submit POSTs a request Horizon must not process twice, such as a WebRA
-// enroll submission. A failure is retried only while the request has not
-// reached the wire (DNS, dial, TLS handshake, proxy CONNECT). Once the
-// transport has written the request headers, a failure is wrapped in
-// requestSentError and returned as is, because Horizon may already have acted
-// on it. WroteHeaders fires when the headers are handed to the connection's
-// buffered writer, possibly before they are flushed, so the check errs
-// towards treating a request as sent.
-func (c *horizonAPIClient) submit(ctx context.Context, path string, body []byte) ([]byte, error) {
-	return c.withRetry(ctx, func(ctx context.Context) ([]byte, error) {
+// submit runs a POST Horizon must not process twice, such as a WebRA enroll
+// submission. A failure is retried only while the request has not reached
+// the wire (DNS, dial, TLS handshake, proxy CONNECT). Once the transport has
+// written the request headers, a failure is wrapped in requestSentError and
+// returned as is, because Horizon may already have acted on it. WroteHeaders
+// fires when the headers are handed to the connection's buffered writer,
+// possibly before they are flushed, so the check errs towards treating a
+// request as sent. horizon-go attaches the context to the request it builds,
+// so the trace reaches the transport.
+func (c *horizonAPIClient) submit(ctx context.Context, route string, op operation) ([]byte, error) {
+	var undecoded []byte
+	err := c.withRetry(ctx, func(ctx context.Context) error {
 		// Declared per attempt so a retry never inherits an earlier
 		// attempt's flag. The transport calls the hook from its own
 		// goroutine.
@@ -381,102 +404,73 @@ func (c *horizonAPIClient) submit(ctx context.Context, path string, body []byte)
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 			WroteHeaders: func() { sent.Store(true) },
 		})
-		respBody, err := c.doOnce(ctx, http.MethodPost, path, body, "application/json")
-		if err != nil && sent.Load() {
-			return nil, &requestSentError{err: err}
-		}
-		return respBody, err
-	})
-}
-
-// withRetry runs attempt under the retry policy when one is configured and
-// returns the response body of the last attempt.
-func (c *horizonAPIClient) withRetry(ctx context.Context, attempt func(context.Context) ([]byte, error)) ([]byte, error) {
-	var respBody []byte
-	op := func(ctx context.Context) error {
 		var err error
-		respBody, err = attempt(ctx)
+		undecoded, err = c.call(ctx, http.MethodPost, route, op)
+		if err != nil && sent.Load() {
+			return &requestSentError{err: err}
+		}
 		return err
-	}
-	var err error
-	if c.retry != nil {
-		err = c.retry.run(ctx, op)
-	} else {
-		err = op(ctx)
-	}
-	return respBody, err
+	})
+	return undecoded, err
 }
 
-// doOnce performs a single HTTP attempt without retries. The metrics layer is
-// updated regardless of retries so each individual attempt is counted.
-func (c *horizonAPIClient) doOnce(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
+// withRetry runs attempt under the retry policy when one is configured.
+func (c *horizonAPIClient) withRetry(ctx context.Context, attempt func(context.Context) error) error {
+	if c.retry != nil {
+		return c.retry.run(ctx, attempt)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
-	if err != nil {
-		c.observeRequest(path, "error")
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		if contentType == "" {
-			contentType = "application/json"
-		}
-		req.Header.Set("Content-Type", contentType)
-	}
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
-	}
-	if c.serviceAccount != nil {
-		// A token that cannot be read fails the attempt before anything is
-		// sent; the error is not retryable.
-		token, err := c.serviceAccount.token()
-		if err != nil {
-			c.observeRequest(path, "error")
-			return nil, err
-		}
-		req.Header.Set(serviceAccountHeader, c.serviceAccount.name)
-		req.Header.Set(serviceAccountTokenHeader, token)
-	}
-	if rid := requestIDFromContext(ctx); rid != "" {
-		req.Header.Set(requestIDHeader, rid)
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		c.observeRequest(path, "error")
-		return nil, err
-	}
-	defer resp.Body.Close()
+	return attempt(ctx)
+}
 
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHorizonResponseBytes+1))
-	if readErr != nil {
-		c.observeRequest(path, "error")
-		return nil, fmt.Errorf("read response body: %w", readErr)
+// call performs a single attempt of op and maps its outcome onto the
+// plugin's errors. Every attempt is counted in the metrics under its route.
+// An error status becomes an httpStatusError that keeps only the sanitised
+// fields of a Horizon error envelope, never the raw body. When the exchange
+// succeeded but horizon-go could not decode the body into its model, call
+// returns the body so the caller can read it leniently.
+func (c *horizonAPIClient) call(ctx context.Context, method, route string, op operation) ([]byte, error) {
+	resp, err := op(ctx)
+	if resp != nil {
+		// horizon-go has already read and closed the body and left a
+		// buffered copy in its place; closing that is harmless.
+		defer resp.Body.Close()
 	}
-	if int64(len(respBody)) > maxHorizonResponseBytes {
-		c.observeRequest(path, "oversize")
-		return nil, fmt.Errorf("horizon %s %s response exceeds %d bytes", method, path, maxHorizonResponseBytes)
+	if err == nil {
+		c.observeRequest(route, statusLabel(resp.StatusCode))
+		return nil, nil
 	}
-	c.observeRequest(path, statusLabel(resp.StatusCode))
-	if resp.StatusCode >= 400 {
-		// Surface a structured error carrying the HTTP status code plus,
-		// when Horizon returned a recognised JSON error envelope, only its
-		// named fields (error/message/title/detail). The raw body is never
-		// copied verbatim; each field is truncated so an upstream cannot
-		// flood SPIRE logs through this channel.
-		hse := &httpStatusError{method: method, path: path, code: resp.StatusCode}
-		hse.parseHorizonErrorEnvelope(respBody)
+	if errors.Is(err, errResponseTooLarge) {
+		c.observeRequest(route, "oversize")
+		return nil, fmt.Errorf("horizon %s %s response exceeds %d bytes", method, route, maxHorizonResponseBytes)
+	}
+	var apiErr *horizon.GenericOpenAPIError
+	if resp == nil || !errors.As(err, &apiErr) {
+		// The request could not be prepared (such as a service-account
+		// token that cannot be read), never got a response, or its body
+		// could not be read. Transport errors keep their type so the retry
+		// policy can classify them.
+		c.observeRequest(route, "error")
+		if resp != nil {
+			return nil, fmt.Errorf("read response body: %w", err)
+		}
+		return nil, err
+	}
+	c.observeRequest(route, statusLabel(resp.StatusCode))
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		hse := &httpStatusError{method: method, path: route, code: resp.StatusCode}
+		hse.parseHorizonErrorEnvelope(apiErr.Body())
 		return nil, hse
 	}
-	return respBody, nil
+	if len(apiErr.Body()) == 0 {
+		return nil, fmt.Errorf("horizon %s %s: %w", method, route, err)
+	}
+	return apiErr.Body(), nil
 }
 
 // observeRequest is a nil-safe metrics increment helper.
-func (c *horizonAPIClient) observeRequest(path, status string) {
+func (c *horizonAPIClient) observeRequest(route, status string) {
 	if c.metrics != nil {
-		c.metrics.observeHorizonRequest(path, status)
+		c.metrics.observeHorizonRequest(route, status)
 	}
 }
 
@@ -507,8 +501,8 @@ const (
 )
 
 // withRequestID returns a context that carries the supplied correlation ID.
-// Adapter callers retrieve it via requestIDFromContext to set the
-// X-Request-Id header on outbound HTTP requests.
+// horizonTransport reads it via requestIDFromContext to set the X-Request-Id
+// header on outbound HTTP requests.
 func withRequestID(parent context.Context, id string) context.Context {
 	if id == "" {
 		return parent
@@ -523,50 +517,103 @@ func requestIDFromContext(ctx context.Context) string {
 	return ""
 }
 
-// buildSubmitEnrollPayload converts the internal EnrollRequest into the JSON
-// shape Horizon's /requests/submit expects for a WebRA enroll workflow.
-func buildSubmitEnrollPayload(req EnrollRequest) map[string]any {
-	template := map[string]any{
-		"csr": req.CSRPEM,
-	}
+// buildSubmitEnrollRequest converts the internal EnrollRequest into the
+// horizon-go model of a WebRA enroll submission. The models are filled field
+// by field rather than through their constructors, which add defaults
+// (asynchronous, dryRun) the plugin has never sent.
+func buildSubmitEnrollRequest(req EnrollRequest) *models.WebRAEnrollRequestOnSubmit {
+	template := models.WebRAEnrollRequestTemplate{}
+	template.SetCsr(req.CSRPEM)
 	if len(req.Subject) > 0 {
-		subject := make([]map[string]any, 0, len(req.Subject))
+		subject := make([]models.IndexedDNElement, 0, len(req.Subject))
 		for _, s := range req.Subject {
-			subject = append(subject, map[string]any{
-				"element": s.Element,
-				"type":    s.Type,
-				"value":   s.Value,
+			subject = append(subject, models.IndexedDNElement{
+				Element: s.Element,
+				Value:   *utils.NewNullableString(utils.PtrString(s.Value)),
 			})
 		}
-		template["subject"] = subject
+		template.SetSubject(subject)
 	}
 	if req.Owner != "" {
-		template["owner"] = map[string]any{"value": req.Owner}
+		template.SetOwner(models.CertificateOwnerElement{Value: *utils.NewNullableString(utils.PtrString(req.Owner))})
 	}
 	if req.Team != "" {
-		template["team"] = map[string]any{"value": req.Team}
+		template.SetTeam(models.CertificateTeamElement{Value: *utils.NewNullableString(utils.PtrString(req.Team))})
 	}
 	if req.ContactEmail != "" {
-		template["contactEmail"] = map[string]any{"value": req.ContactEmail}
+		template.SetContactEmail(models.CertificateContactEmailElement{Value: *utils.NewNullableString(utils.PtrString(req.ContactEmail))})
 	}
 	if len(req.Labels) > 0 {
-		labels := make([]map[string]any, 0, len(req.Labels))
-		for k, v := range req.Labels {
-			labels = append(labels, map[string]any{"label": k, "value": v})
+		labels := make([]models.RequestLabelElement, 0, len(req.Labels))
+		// Sorted so the request body does not depend on map order.
+		for _, k := range slices.Sorted(maps.Keys(req.Labels)) {
+			labels = append(labels, models.RequestLabelElement{
+				Label: k,
+				Value: *utils.NewNullableString(utils.PtrString(req.Labels[k])),
+			})
 		}
-		template["labels"] = labels
+		template.SetLabels(labels)
 	}
 
-	return map[string]any{
-		"module":   "webra",
-		"workflow": "enroll",
-		"profile":  req.Profile,
-		"template": template,
+	return &models.WebRAEnrollRequestOnSubmit{
+		Module:   "webra",
+		Workflow: "enroll",
+		Profile:  req.Profile,
+		Template: template,
 	}
 }
 
+// enrollResult reads the submit response. The horizon-go model is used when
+// it decoded. When its decoder rejected the body (a field the model requires
+// is missing, a status value it does not know), the plugin falls back to the
+// few fields it needs: Horizon has already issued by then, and failing would
+// make SPIRE submit a new request for a certificate that already exists.
+func enrollResult(typed *models.RequestSubmit201Response, undecoded []byte) (*EnrollResult, error) {
+	if undecoded != nil {
+		res, err := decodeEnrollResponse(undecoded)
+		if err != nil {
+			return nil, err
+		}
+		res.Lenient = true
+		return res, nil
+	}
+	if typed == nil {
+		return nil, errors.New("decode enroll response: empty response body")
+	}
+	r := typed.WebRAEnrollRequestOnSubmitResponse
+	if r == nil {
+		return nil, errors.New("decode enroll response: Horizon did not answer with a WebRA enroll request")
+	}
+	res := &EnrollResult{Status: string(r.Status)}
+	if cert := r.Certificate.Get(); cert != nil {
+		res.CertificateID = cert.Id
+		res.CertificatePEM = cert.Certificate
+	}
+	return res, nil
+}
+
+// chainResult reads the trust-chain response, leniently when the horizon-go
+// model rejected it, for the same reason as enrollResult.
+func chainResult(typed []models.CFCertificateResponse, undecoded []byte) ([]string, bool, error) {
+	if undecoded != nil {
+		chain, err := decodeChainResponse(undecoded)
+		return chain, true, err
+	}
+	if typed == nil {
+		return nil, false, errors.New("decode chain response: empty response body")
+	}
+	out := make([]string, 0, len(typed))
+	for _, e := range typed {
+		if e.Pem != "" {
+			out = append(out, e.Pem)
+		}
+	}
+	return out, false, nil
+}
+
 // decodeEnrollResponse parses the small subset of Horizon's request response
-// the plugin cares about (id, status, certificate PEM, certificate id).
+// the plugin cares about (id, status, certificate PEM, certificate id). It is
+// the lenient fallback of enrollResult.
 func decodeEnrollResponse(body []byte) (*EnrollResult, error) {
 	var raw struct {
 		ID          string `json:"_id"`
@@ -587,8 +634,9 @@ func decodeEnrollResponse(body []byte) (*EnrollResult, error) {
 	return res, nil
 }
 
-// decodeChainResponse extracts the chain PEMs returned by /rfc5280/tc.
-// Horizon's response is an array of objects each with a `pem` field.
+// decodeChainResponse extracts the chain PEMs returned by /rfc5280/tc. It is
+// the lenient fallback of chainResult. Horizon's response is an array of
+// objects each with a `pem` field.
 func decodeChainResponse(body []byte) ([]string, error) {
 	var entries []struct {
 		PEM string `json:"pem"`

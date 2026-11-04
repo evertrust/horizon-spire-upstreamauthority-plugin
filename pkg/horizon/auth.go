@@ -18,17 +18,11 @@ import (
 // readFileFunc abstracts os.ReadFile so tests can inject in-memory bytes.
 type readFileFunc func(string) ([]byte, error)
 
-// Headers of a Horizon JWKS service account (Horizon 2.10 and later). The
-// token goes in X-API-TOKEN rather than "Authorization: Bearer": Horizon
+// serviceAccountAuth presents a Horizon service account (Horizon 2.10 and
+// later) and the JWT an identity provider issued for it. horizon-go sends them
+// in X-API-SVA and X-API-TOKEN, never in "Authorization: Bearer": Horizon
 // applies its CSRF check to any non-GET request that carries an Authorization
-// header, and an enrollment is a POST.
-const (
-	serviceAccountHeader      = "X-API-SVA"
-	serviceAccountTokenHeader = "X-API-TOKEN" // #nosec G101 -- header name, not a credential
-)
-
-// serviceAccountAuth presents a Horizon service account and the JWT an
-// identity provider issued for it. Horizon verifies the JWT against the JWKS
+// header, and an enrollment is a POST. Horizon verifies the JWT against the JWKS
 // configured on the account and opens no session, so the token goes on every
 // request. The file is read on every request: a token rotated in place, such
 // as a Kubernetes projected service-account token, is picked up without
