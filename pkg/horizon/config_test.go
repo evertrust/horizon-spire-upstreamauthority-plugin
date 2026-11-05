@@ -352,6 +352,14 @@ dn_template = "CN=spire,serialNumber=FR-001"
 			},
 		},
 		{
+			name: "retry_backoff above the delay cap is fatal",
+			hcl: baseHCL + `
+retry_backoff = "2m"
+`,
+			expectFatal: true,
+			fatalSub:    "retry_backoff must not exceed 1m0s",
+		},
+		{
 			name:        "garbage HCL is fatal",
 			hcl:         `this is not valid hcl {{`,
 			expectFatal: true,

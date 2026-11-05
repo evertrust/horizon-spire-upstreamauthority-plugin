@@ -305,6 +305,8 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 			addFatal("retry_backoff is not a valid duration: %v", err)
 		} else if d <= 0 {
 			addFatal("retry_backoff must be positive")
+		} else if d > maxRetryDelay {
+			addFatal("retry_backoff must not exceed %s", maxRetryDelay)
 		} else {
 			cfg.RetryBackoff = d
 		}
