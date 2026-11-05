@@ -24,7 +24,7 @@ Configuration in this document therefore controls how the intermediate CA is obt
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
 | `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
-| `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
+| `dn_template`               | string   | no       | RFC 4514 DN string, parsed into Horizon subject elements and checked at Configure. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
@@ -104,7 +104,7 @@ Builds a single-element DN of the form `CN=<value>` where the value comes from t
 
 ### `dn_template` (override mechanism)
 
-A comma-separated RFC 4514 DN string. Each entry is `TYPE=VALUE`. The plugin parses it, assigns implicit per-type indices (`cn.1`, `o.1`, `ou.1`, `ou.2`, …), and sends those as Horizon Subject elements.
+A comma-separated RFC 4514 DN string. Each entry is `TYPE=VALUE`. The plugin parses it, assigns implicit per-type indices (`cn.1`, `o.1`, `ou.1`, `ou.2`, …), and sends those as Horizon Subject elements. The template is checked at Configure, so a mistake fails there rather than at the first CA rotation.
 
 ```hcl
 dn_template = "CN=spire-intermediate,O=Evertrust,OU=Platform"
@@ -119,7 +119,8 @@ ou.1 = "Platform"
 ```
 
 Rules:
-- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme`.
+- `TYPE` is one of the attributes Horizon accepts, in any case: `cn`, `e`, `ou`, `st`, `l`, `o`, `c`, `dc`, `uid`, `serialNumber`, `surname`, `givenName`, `unstructuredAddress`, `unstructuredName`, `organizationIdentifier`, `uniqueIdentifier`, `street`, `description`, `t`. The plugin sends Horizon's spelling: `SERIALNUMBER=FR-001` becomes `serialNumber.1`. Any other attribute (`OU1`, `EMAILADDRESS`, `SN`) is a fatal Configure error.
+- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme` sends `Acme, Inc.`. A backslash escapes the character after it (`\\` is one backslash); a value ending in a lone backslash is a fatal Configure error.
 - Leading and trailing whitespace around each entry is trimmed.
 - Empty entries are skipped silently; an entry with no `=` or with an empty TYPE/VALUE is a fatal parse error.
 - Unicode is preserved (UTF-8). Invalid UTF-8 bytes are replaced with U+FFFD before being sent to Horizon.
