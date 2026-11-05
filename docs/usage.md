@@ -166,7 +166,7 @@ When `metrics_addr` is set, the plugin exposes the following Prometheus series a
 
 | Metric                                            | Type      | Labels             | Meaning                                                                       |
 | ------------------------------------------------- | --------- | ------------------ | ----------------------------------------------------------------------------- |
-| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `horizon_error`, `horizon_pending`, `horizon_denied`, `enroll_build_failed`, `chain_decode_failed`, `stream_send_failed`). |
+| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `horizon_error`, `horizon_pending`, `horizon_denied`, `enroll_build_failed`, `chain_decode_failed`, `chain_rejected`, `stream_send_failed`). `chain_rejected` means Horizon issued a certificate the plugin's checks refused; see [troubleshooting](troubleshooting.md). |
 | `horizon_spire_mint_duration_seconds`             | histogram | -                  | End-to-end MintX509CA duration. Buckets sized to typical Horizon latency.     |
 | `horizon_spire_horizon_request_total`             | counter   | `path`, `status`   | Outbound HTTP requests issued to Horizon. `path` is the route template (`/api/v1/requests/submit`, `/api/v1/rfc5280/tc`, `/api/v1/rfc5280/tc/{pem}`), never the concrete path. `status` is bucketed (`2xx`/`3xx`/`4xx`/`5xx`/`error`/`oversize`). |
 

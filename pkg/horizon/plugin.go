@@ -226,8 +226,16 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
 	}
 
-	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM)
+	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM, csr.PublicKey)
 	if err != nil {
+		// Horizon has issued by now, and the plugin holds no revoke
+		// permission: name the certificate so the operator can find it.
+		logger.Error("Horizon issued a certificate SPIRE cannot use; it stays in Horizon",
+			"cert_id", result.CertificateID, "error", err)
+		if isChainRejection(err) {
+			outcome = "chain_rejected"
+			return status.Errorf(codes.Internal, "verify Horizon chain: %v", err)
+		}
 		outcome = "chain_decode_failed"
 		return status.Errorf(codes.Internal, "decode chain: %v", err)
 	}

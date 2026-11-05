@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -289,6 +290,58 @@ func TestMintWarnsOnLenientResponse(t *testing.T) {
 
 	mintAndDrain(t, p, mintCSR(t, "example.org"))
 	require.Contains(t, logs.String(), "did not match the horizon-go model")
+}
+
+// A profile that issues an end-entity certificate instead of a CA fails the
+// mint with the check that failed, and the log names the certificate, which
+// stays in Horizon.
+func TestMintRejectsEndEntityCertificate(t *testing.T) {
+	t.Parallel()
+	p, fh := configurePluginWithFakeHorizon(t, "")
+	var logs bytes.Buffer
+	p.SetLogger(hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Error}))
+
+	csrDER := mintCSR(t, "example.org")
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "spire-intermediate"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, fh.Intermediate, csr.PublicKey, fh.IntKey)
+	require.NoError(t, err)
+	fh.LeafOverride = testutil.EncodePEM(der)
+
+	err = p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csrDER}, newFakeStream(context.Background()))
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.ErrorContains(t, err, "verify Horizon chain: "+errLeafNotCA.Error())
+	require.Contains(t, logs.String(), "cert_id=cert-1")
+	_, _, _, m := p.snapshotState()
+	require.InDelta(t, 1, mintOutcomeCount(t, m, "chain_rejected"), 0)
+}
+
+// mintOutcomeCount returns the horizon_spire_mint_total counter of outcome.
+func mintOutcomeCount(t *testing.T, m *metricsServer, outcome string) float64 {
+	t.Helper()
+	families, err := m.registry.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != "horizon_spire_mint_total" {
+			continue
+		}
+		for _, metric := range f.GetMetric() {
+			for _, l := range metric.GetLabel() {
+				if l.GetName() == "outcome" && l.GetValue() == outcome {
+					return metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func TestMintServiceAccountAuth(t *testing.T) {
