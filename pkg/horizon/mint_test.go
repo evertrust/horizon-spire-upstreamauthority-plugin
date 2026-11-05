@@ -157,8 +157,16 @@ func TestMintHappyPath(t *testing.T) {
 
 	resps := stream.snapshotResponses()
 	require.Len(t, resps, 1)
-	require.GreaterOrEqual(t, len(resps[0].X509CaChain), 1, "leaf must be in the CA chain")
+	chain := resps[0].X509CaChain
+	require.Len(t, chain, 2, "the issued CA, then the Horizon intermediate; the leaf exactly once")
+	leaf, err := x509.ParseCertificate(chain[0].Asn1)
+	require.NoError(t, err)
+	parsedCSR, err := x509.ParseCertificateRequest(csr)
+	require.NoError(t, err)
+	require.True(t, leaf.PublicKey.(*ecdsa.PublicKey).Equal(parsedCSR.PublicKey), "chain[0] is the CA issued for SPIRE's key")
+	require.Equal(t, fh.Intermediate.Raw, chain[1].Asn1)
 	require.Len(t, resps[0].UpstreamX509Roots, 1)
+	require.Equal(t, fh.Root.Raw, resps[0].UpstreamX509Roots[0].Asn1)
 
 	// Submit body assertions.
 	require.Equal(t, 1, fh.SubmitCalls())

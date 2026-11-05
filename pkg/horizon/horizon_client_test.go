@@ -353,8 +353,10 @@ func TestSubmitEnrollReadsTypedResponses(t *testing.T) {
 	require.Equal(t, "approved", res.Status)
 	require.Equal(t, "cert-1", res.CertificateID)
 	require.Contains(t, res.CertificatePEM, "BEGIN CERTIFICATE")
-	require.Len(t, res.ChainPEM, 2)
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the multipart upload must carry the leaf")
+	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
+	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM,
+		"the chain holds the issuers only, leaf to root")
 }
 
 // By the time the submit response arrives Horizon has issued. A response the
@@ -456,8 +458,9 @@ func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 
 	res, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
 	require.NoError(t, err)
-	require.Len(t, res.ChainPEM, 2)
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the GET path must carry the leaf")
+	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
+	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM)
 
 	require.InDelta(t, 1, requestCount(t, m, routeRequestSubmit, "2xx"), 0)
 	require.InDelta(t, 1, requestCount(t, m, routeTrustChain, "4xx"), 0)
