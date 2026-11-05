@@ -301,6 +301,31 @@ func TestSubmitEnrollNotResentAfterClientTimeout(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load(), "a submission that reached Horizon must not be resent")
 }
 
+// A redirect from the endpoint is answered as an error, never followed: the
+// credentials headers would go to the host it names.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	t.Parallel()
+
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(other.Close)
+	var calls atomic.Int32
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+
+	c := newTestClient(t, &http.Client{}, redirecting.URL, noSleepRetryPolicy(3), nil)
+	_, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
+
+	var hse *httpStatusError
+	require.ErrorAs(t, err, &hse)
+	require.Equal(t, http.StatusTemporaryRedirect, hse.code)
+	require.Zero(t, elsewhere.Load(), "the redirect target must never be contacted")
+	require.Equal(t, int32(1), calls.Load(), "a redirect is not retried")
+}
+
 func TestSubmitEnrollRetriedWhenNeverSent(t *testing.T) {
 	t.Parallel()
 

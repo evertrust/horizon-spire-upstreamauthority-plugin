@@ -254,6 +254,11 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 	}
 	hc := *cfg.HTTPClient
 	hc.Transport = &horizonTransport{base: base}
+	// Never follow a redirect. The credentials ride in X-API-* headers,
+	// which net/http forwards to whatever host a redirect names, from https
+	// to plain http included; a client certificate would be offered there
+	// too. The 3xx comes back as an httpStatusError and is not retried.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	apiCfg := *cfg
 	apiCfg.HTTPClient = &hc
