@@ -10,11 +10,13 @@
 //
 // Run with:
 //
-//	make spire-host
+//	mise run spire-host
 //
-// or
+// or, from test/spirehost (a separate module),
 //
-//	go test -tags=spire_host ./test/spirehost/...
+//	go test -tags=spire_host ./...
+//
+// CI runs it on every pull request (the "SPIRE host" job).
 package spirehost
 
 import (

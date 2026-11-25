@@ -28,6 +28,19 @@ go = "1.27.4"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
 goreleaser = "2.19.0"
 
+[settings]
+# mise.lock records, per platform, the exact version of every tool above and,
+# for the tools mise downloads as release archives (Go itself, goreleaser), the
+# download URL and its checksum. Locked mode installs only what the lockfile
+# names, so a tampered or re-tagged release fails the install instead of
+# running in CI. The go: tools are built with `go install` and verified by the
+# Go checksum database, so their entries carry the version only.
+#
+# After changing a pin above, run `mise lock` and commit mise.lock with it.
+lockfile = true
+locked = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+
 [env]
 # Use the pinned toolchain or fail. Without this, a go.mod directive bumped
 # past the pin makes the go command download a newer toolchain on its own, and
