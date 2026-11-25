@@ -11,10 +11,11 @@
 
 [tools]
 # The toolchain builds, tests and releases use. go.mod's directive is the
-# minimum the code needs; this pin is the patch release that ships. 1.27.3
-# carries the crypto/x509 fix for GO-2026-6809, which govulncheck reports as
-# reachable through the metrics server on 1.27.2.
-go = "1.27.3"
+# minimum the code needs; this pin is the patch release that ships. 1.27.4
+# carries the net/http fix for GO-2026-6859, which govulncheck reports as
+# reachable from pkg/horizon on 1.27.3 (1.27.3 itself fixed GO-2026-6809 in
+# crypto/x509).
+go = "1.27.4"
 # golangci-lint and gosec type-check the code with their own copy of
 # golang.org/x/tools, and an x/tools older than the toolchain cannot read its
 # export data ("export data version 5 is greater than maximum supported
