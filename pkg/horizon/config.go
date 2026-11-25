@@ -139,18 +139,23 @@ func (d Diagnostic) String() string {
 	return "warning: " + d.Message
 }
 
+// diagnostics accumulates Configure and Validate findings in the order they
+// are found.
+type diagnostics []Diagnostic
+
+func (d *diagnostics) fatal(format string, args ...any) {
+	*d = append(*d, Diagnostic{Message: fmt.Sprintf(format, args...), Fatal: true})
+}
+
+func (d *diagnostics) warn(format string, args ...any) {
+	*d = append(*d, Diagnostic{Message: fmt.Sprintf(format, args...), Fatal: false})
+}
+
 // parseConfig decodes raw HCL plus the env lookup function into a validated
 // *Config and a slice of diagnostics. When any fatal diagnostic is present the
 // returned *Config is nil.
 func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnostic) {
-	var diags []Diagnostic
-	addFatal := func(format string, args ...any) {
-		diags = append(diags, Diagnostic{Message: fmt.Sprintf(format, args...), Fatal: true})
-	}
-	addWarn := func(format string, args ...any) {
-		diags = append(diags, Diagnostic{Message: fmt.Sprintf(format, args...), Fatal: false})
-	}
-
+	var diags diagnostics
 	if getEnv == nil {
 		getEnv = func(string) string { return "" }
 	}
@@ -160,12 +165,30 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		// Avoid echoing the offending HCL fragment from err.Error(): a
 		// mistyped block could surface a credential value into the gRPC
 		// status text. Only the type of failure is reported here.
-		_ = err
-		addFatal("failed to decode plugin_data HCL block")
+		diags.fatal("failed to decode plugin_data HCL block")
 		return nil, diags
 	}
 
-	cfg := &Config{
+	cfg := configFromRaw(raw, getEnv)
+	checkEndpoint(cfg, &diags)
+	applyAuth(cfg, raw, getEnv, &diags)
+	if cfg.Profile == "" {
+		diags.fatal("profile is required")
+	}
+	applyDN(cfg, &diags)
+	applyTimeoutsAndRetries(cfg, raw, &diags)
+	checkProxyURL(cfg.ProxyURL, &diags)
+	checkMetricsAddr(cfg.MetricsAddr, &diags)
+
+	if hasFatal(diags) {
+		return nil, diags
+	}
+	return cfg, diags
+}
+
+// configFromRaw copies the fields that need no validation of their own.
+func configFromRaw(raw *rawConfig, getEnv func(string) string) *Config {
+	return &Config{
 		Endpoint:              raw.Endpoint,
 		AllowInsecureEndpoint: raw.AllowInsecureEndpoint,
 		CABundlePath:          firstNonEmpty(raw.CABundlePath, getEnv("HORIZON_CA_BUNDLE_PATH")),
@@ -180,23 +203,24 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		AllowedTrustDomains:   raw.AllowedTrustDomains,
 		MetricsAddr:           strings.TrimSpace(raw.MetricsAddr),
 	}
+}
 
-	// endpoint
+func checkEndpoint(cfg *Config, diags *diagnostics) {
 	if cfg.Endpoint == "" {
-		addFatal("endpoint is required")
+		diags.fatal("endpoint is required")
 	} else {
 		u, err := url.Parse(cfg.Endpoint)
 		switch {
 		case err != nil:
-			addFatal("endpoint is not a valid URL: %v", err)
+			diags.fatal("endpoint is not a valid URL: %v", err)
 		case u.Host == "":
-			addFatal("endpoint must include a host")
+			diags.fatal("endpoint must include a host")
 		case u.User != nil:
-			addFatal("endpoint must not embed userinfo (use password_auth instead)")
+			diags.fatal("endpoint must not embed userinfo (use password_auth instead)")
 		case u.Scheme != "https" && !cfg.AllowInsecureEndpoint:
-			addFatal("endpoint must use https (or set allow_insecure_endpoint = true)")
+			diags.fatal("endpoint must use https (or set allow_insecure_endpoint = true)")
 		case u.Scheme != "https" && cfg.AllowInsecureEndpoint:
-			addWarn("endpoint scheme is %q; TLS verification disabled by allow_insecure_endpoint", u.Scheme)
+			diags.warn("endpoint scheme is %q; TLS verification disabled by allow_insecure_endpoint", u.Scheme)
 		}
 	}
 
@@ -204,11 +228,14 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	// scheme. With an https endpoint the flag still flips InsecureSkipVerify on
 	// the HTTP transport, so operators must see the diagnostic.
 	if cfg.AllowInsecureEndpoint {
-		addWarn("allow_insecure_endpoint = true: TLS certificate verification is disabled for all Horizon traffic")
+		diags.warn("allow_insecure_endpoint = true: TLS certificate verification is disabled for all Horizon traffic")
 	}
+}
 
-	// primary auth: exactly one of password_auth, cert_auth or
-	// service_account_auth
+// applyAuth requires exactly one of password_auth, cert_auth or
+// service_account_auth and fills it in, each field falling back to its
+// environment variable when the HCL value is empty.
+func applyAuth(cfg *Config, raw *rawConfig, getEnv func(string) string, diags *diagnostics) {
 	authBlocks := 0
 	for _, set := range []bool{raw.PasswordAuth != nil, raw.CertAuth != nil, raw.ServiceAccountAuth != nil} {
 		if set {
@@ -217,126 +244,136 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	}
 	switch {
 	case authBlocks > 1:
-		addFatal("password_auth, cert_auth and service_account_auth are mutually exclusive")
+		diags.fatal("password_auth, cert_auth and service_account_auth are mutually exclusive")
 	case raw.PasswordAuth != nil:
-		cfg.PasswordAuth = &PasswordAuthConfig{
-			APIID:  firstNonEmpty(raw.PasswordAuth.APIID, getEnv("HORIZON_API_ID")),
-			APIKey: firstNonEmpty(raw.PasswordAuth.APIKey, getEnv("HORIZON_API_KEY")),
-		}
-		if cfg.PasswordAuth.APIID == "" {
-			addFatal("password_auth.api_id (or HORIZON_API_ID) is required")
-		}
-		if cfg.PasswordAuth.APIKey == "" {
-			addFatal("password_auth.api_key (or HORIZON_API_KEY) is required")
-		}
+		cfg.PasswordAuth = passwordAuthFromRaw(raw.PasswordAuth, getEnv, diags)
 	case raw.CertAuth != nil:
-		cfg.CertAuth = &CertAuthConfig{
-			ClientCertPath: firstNonEmpty(raw.CertAuth.ClientCertPath, getEnv("HORIZON_CLIENT_CERT_PATH")),
-			ClientKeyPath:  firstNonEmpty(raw.CertAuth.ClientKeyPath, getEnv("HORIZON_CLIENT_KEY_PATH")),
-		}
-		if cfg.CertAuth.ClientCertPath == "" {
-			addFatal("cert_auth.client_cert_path (or HORIZON_CLIENT_CERT_PATH) is required")
-		}
-		if cfg.CertAuth.ClientKeyPath == "" {
-			addFatal("cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required")
-		}
+		cfg.CertAuth = certAuthFromRaw(raw.CertAuth, getEnv, diags)
 	case raw.ServiceAccountAuth != nil:
-		cfg.ServiceAccountAuth = &ServiceAccountAuthConfig{
-			Name:      firstNonEmpty(raw.ServiceAccountAuth.Name, getEnv("HORIZON_SERVICE_ACCOUNT")),
-			TokenPath: firstNonEmpty(raw.ServiceAccountAuth.TokenPath, getEnv("HORIZON_SERVICE_ACCOUNT_TOKEN_PATH")),
-		}
-		if cfg.ServiceAccountAuth.Name == "" {
-			addFatal("service_account_auth.name (or HORIZON_SERVICE_ACCOUNT) is required")
-		}
-		if cfg.ServiceAccountAuth.TokenPath == "" {
-			addFatal("service_account_auth.token_path (or HORIZON_SERVICE_ACCOUNT_TOKEN_PATH) is required")
-		}
+		cfg.ServiceAccountAuth = serviceAccountAuthFromRaw(raw.ServiceAccountAuth, getEnv, diags)
 	default:
-		addFatal("one of password_auth, cert_auth or service_account_auth is required")
+		diags.fatal("one of password_auth, cert_auth or service_account_auth is required")
 	}
+}
 
-	// profile
-	if cfg.Profile == "" {
-		addFatal("profile is required")
+func passwordAuthFromRaw(raw *rawPasswordAuth, getEnv func(string) string, diags *diagnostics) *PasswordAuthConfig {
+	auth := &PasswordAuthConfig{
+		APIID:  firstNonEmpty(raw.APIID, getEnv("HORIZON_API_ID")),
+		APIKey: firstNonEmpty(raw.APIKey, getEnv("HORIZON_API_KEY")),
 	}
+	if auth.APIID == "" {
+		diags.fatal("password_auth.api_id (or HORIZON_API_ID) is required")
+	}
+	if auth.APIKey == "" {
+		diags.fatal("password_auth.api_key (or HORIZON_API_KEY) is required")
+	}
+	return auth
+}
 
-	// dn_strategy
+func certAuthFromRaw(raw *rawCertAuth, getEnv func(string) string, diags *diagnostics) *CertAuthConfig {
+	auth := &CertAuthConfig{
+		ClientCertPath: firstNonEmpty(raw.ClientCertPath, getEnv("HORIZON_CLIENT_CERT_PATH")),
+		ClientKeyPath:  firstNonEmpty(raw.ClientKeyPath, getEnv("HORIZON_CLIENT_KEY_PATH")),
+	}
+	if auth.ClientCertPath == "" {
+		diags.fatal("cert_auth.client_cert_path (or HORIZON_CLIENT_CERT_PATH) is required")
+	}
+	if auth.ClientKeyPath == "" {
+		diags.fatal("cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required")
+	}
+	return auth
+}
+
+func serviceAccountAuthFromRaw(raw *rawServiceAccountAuth, getEnv func(string) string, diags *diagnostics) *ServiceAccountAuthConfig {
+	auth := &ServiceAccountAuthConfig{
+		Name:      firstNonEmpty(raw.Name, getEnv("HORIZON_SERVICE_ACCOUNT")),
+		TokenPath: firstNonEmpty(raw.TokenPath, getEnv("HORIZON_SERVICE_ACCOUNT_TOKEN_PATH")),
+	}
+	if auth.Name == "" {
+		diags.fatal("service_account_auth.name (or HORIZON_SERVICE_ACCOUNT) is required")
+	}
+	if auth.TokenPath == "" {
+		diags.fatal("service_account_auth.token_path (or HORIZON_SERVICE_ACCOUNT_TOKEN_PATH) is required")
+	}
+	return auth
+}
+
+// applyDN defaults dn_strategy and checks dn_template at Configure, so a
+// mistake fails there rather than at the first CA rotation.
+func applyDN(cfg *Config, diags *diagnostics) {
 	if cfg.DNStrategy == "" {
 		cfg.DNStrategy = dnStrategyURI
 	}
-	if cfg.DNTemplate != "" && !isStandardDNStrategy(cfg.DNStrategy) {
+	if cfg.DNTemplate == "" {
+		return
+	}
+	if !isStandardDNStrategy(cfg.DNStrategy) {
 		// custom literal in dn_strategy combined with dn_template is ambiguous
-		addFatal("dn_strategy %q cannot be combined with a non-empty dn_template", cfg.DNStrategy)
+		diags.fatal("dn_strategy %q cannot be combined with a non-empty dn_template", cfg.DNStrategy)
 	}
-	if cfg.DNTemplate != "" {
-		// Parsed again at each mint; parsing here fails Configure instead.
-		if _, err := parseDNTemplate(cfg.DNTemplate); err != nil {
-			addFatal("%v", err)
-		}
+	// Parsed again at each mint; parsing here fails Configure instead.
+	if _, err := parseDNTemplate(cfg.DNTemplate); err != nil {
+		diags.fatal("%v", err)
 	}
+}
 
-	// timeouts and retries
-	if raw.Timeout == "" {
-		cfg.Timeout = defaultTimeout
-	} else {
-		d, err := time.ParseDuration(raw.Timeout)
-		if err != nil {
-			addFatal("timeout is not a valid duration: %v", err)
-		} else if d <= 0 {
-			addFatal("timeout must be positive")
-		} else {
-			cfg.Timeout = d
-		}
-	}
+func applyTimeoutsAndRetries(cfg *Config, raw *rawConfig, diags *diagnostics) {
+	cfg.Timeout = parseDurationField("timeout", raw.Timeout, defaultTimeout, 0, diags)
 
-	if raw.MaxRetries == nil {
+	switch {
+	case raw.MaxRetries == nil:
 		cfg.MaxRetries = defaultMaxRetries
-	} else if *raw.MaxRetries < 0 {
-		addFatal("max_retries must be >= 0")
-	} else {
+	case *raw.MaxRetries < 0:
+		diags.fatal("max_retries must be >= 0")
+	default:
 		cfg.MaxRetries = *raw.MaxRetries
 	}
 
-	if raw.RetryBackoff == "" {
-		cfg.RetryBackoff = defaultRetryBackoff
-	} else {
-		d, err := time.ParseDuration(raw.RetryBackoff)
-		if err != nil {
-			addFatal("retry_backoff is not a valid duration: %v", err)
-		} else if d <= 0 {
-			addFatal("retry_backoff must be positive")
-		} else if d > maxRetryDelay {
-			addFatal("retry_backoff must not exceed %s", maxRetryDelay)
-		} else {
-			cfg.RetryBackoff = d
-		}
-	}
+	cfg.RetryBackoff = parseDurationField("retry_backoff", raw.RetryBackoff, defaultRetryBackoff, maxRetryDelay, diags)
+}
 
-	// proxy URL
-	if cfg.ProxyURL != "" {
-		u, err := url.Parse(cfg.ProxyURL)
-		switch {
-		case err != nil:
-			addFatal("proxy_url is not a valid URL: %v", err)
-		case u.Scheme != "http" && u.Scheme != "https":
-			addFatal("proxy_url must use http or https scheme (got %q)", u.Scheme)
-		case u.Host == "":
-			addFatal("proxy_url must include a host")
-		}
+// parseDurationField reads an optional, positive duration setting: empty
+// yields def, and limit, when not zero, is an upper bound. On a fatal
+// diagnostic it returns zero.
+func parseDurationField(name, value string, def, limit time.Duration, diags *diagnostics) time.Duration {
+	if value == "" {
+		return def
 	}
+	d, err := time.ParseDuration(value)
+	switch {
+	case err != nil:
+		diags.fatal("%s is not a valid duration: %v", name, err)
+	case d <= 0:
+		diags.fatal("%s must be positive", name)
+	case limit > 0 && d > limit:
+		diags.fatal("%s must not exceed %s", name, limit)
+	default:
+		return d
+	}
+	return 0
+}
 
-	// metrics_addr: optional listen address; we only sanity-check that the
-	// host:port form is parseable. The listener itself is created on Configure.
-	if cfg.MetricsAddr != "" {
-		if !looksLikeListenAddr(cfg.MetricsAddr) {
-			addFatal("metrics_addr %q is not a valid host:port listen address", cfg.MetricsAddr)
-		}
+func checkProxyURL(proxyURL string, diags *diagnostics) {
+	if proxyURL == "" {
+		return
 	}
+	u, err := url.Parse(proxyURL)
+	switch {
+	case err != nil:
+		diags.fatal("proxy_url is not a valid URL: %v", err)
+	case u.Scheme != "http" && u.Scheme != "https":
+		diags.fatal("proxy_url must use http or https scheme (got %q)", u.Scheme)
+	case u.Host == "":
+		diags.fatal("proxy_url must include a host")
+	}
+}
 
-	if hasFatal(diags) {
-		return nil, diags
+// checkMetricsAddr only sanity-checks that the optional listen address has
+// the host:port form. The listener itself is created on Configure.
+func checkMetricsAddr(addr string, diags *diagnostics) {
+	if addr != "" && !looksLikeListenAddr(addr) {
+		diags.fatal("metrics_addr %q is not a valid host:port listen address", addr)
 	}
-	return cfg, diags
 }
 
 func firstNonEmpty(values ...string) string {
