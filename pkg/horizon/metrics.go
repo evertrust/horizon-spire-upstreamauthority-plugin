@@ -31,6 +31,9 @@ type metricsServer struct {
 
 	srv      *http.Server
 	listener net.Listener
+	// configuredAddr is metrics_addr as configured ("" for no listener), so
+	// a reconfigure can tell whether the listener has to move.
+	configuredAddr string
 }
 
 // newMetricsServer registers instruments and, when addr is non-empty, starts
@@ -43,7 +46,8 @@ func newMetricsServer(addr string, logger hclog.Logger) (*metricsServer, error) 
 		logger = hclog.NewNullLogger()
 	}
 	m := &metricsServer{
-		registry: prometheus.NewRegistry(),
+		configuredAddr: addr,
+		registry:       prometheus.NewRegistry(),
 		mintTotal: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "horizon_spire_mint_total",
@@ -127,6 +131,14 @@ func (m *metricsServer) shutdown(ctx context.Context) error {
 	err := m.srv.Shutdown(ctx)
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
+	}
+	// Shutdown closes only the listeners Serve has picked up. Right after
+	// newMetricsServer the Serve goroutine may not have run yet, and the
+	// port would stay bound after the shutdown (a failed reconfigure then
+	// kept it until the process exited). Close the listener as well; a
+	// second Close only reports net.ErrClosed.
+	if cerr := m.listener.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) && err == nil {
+		err = cerr
 	}
 	return err
 }

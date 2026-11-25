@@ -82,28 +82,35 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	p.emitWarnings(diags)
 
-	// Stop the previous metrics listener before binding the new one. This
-	// avoids EADDRINUSE when the operator reconfigures with the same
-	// metrics_addr (the common case when only credentials change).
-	p.mtx.Lock()
-	previousMetrics := p.metrics
-	p.mtx.Unlock()
-	shutdownAll(previousMetrics)
-
-	metrics, err := newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
-	}
-
+	// Everything that can fail is built before the running state is touched,
+	// so a failed reconfigure leaves the plugin exactly as it was: same
+	// configuration, same Horizon client, same metrics listener.
 	primaryHC, serviceAccount, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
-		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
+
+	// The metrics server is kept when metrics_addr does not change (the
+	// common reconfigure, rotating credentials): no rebind, and the series
+	// carry on. Otherwise a new one is started now and the old one is shut
+	// down only after the swap.
+	p.mtx.RLock()
+	previousMetrics := p.metrics
+	p.mtx.RUnlock()
+	metrics := previousMetrics
+	if previousMetrics == nil || previousMetrics.configuredAddr != cfg.MetricsAddr {
+		metrics, err = newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
+		}
+	}
+
 	retry := defaultRetryPolicy(cfg)
 	primaryClient, err := p.hooks.newHorizonClient(primaryHC, serviceAccount, retry, metrics)
 	if err != nil {
-		shutdownAll(metrics)
+		if metrics != previousMetrics {
+			shutdownAll(metrics)
+		}
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
 	}
 
@@ -112,6 +119,9 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.primary = primaryClient
 	p.metrics = metrics
 	p.mtx.Unlock()
+	if metrics != previousMetrics {
+		shutdownAll(previousMetrics)
+	}
 	// A reconfigure is the operator acting on the problem: let the next mint
 	// reach Horizon without waiting.
 	p.breaker.reset()
