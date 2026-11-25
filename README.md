@@ -158,7 +158,7 @@ mise install
 mise run check
 ```
 
-`mise run check` runs the same gate as CI: `go mod tidy -diff`, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. `mise run build` produces the plugin binary in `bin/`.
+`mise run check` runs what CI checks on every pull request: `go mod tidy -diff` in both modules, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. CI also runs the SPIRE plugin-host conformance test, which is `mise run spire-host` locally. `mise run build` produces the plugin binary in `bin/`.
 
 ## License
 

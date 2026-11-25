@@ -7,6 +7,7 @@
 #
 #   mise install        install the pinned tools
 #   mise run check      what CI gates on: tidy, vet, lint, tests, scan
+#   mise run spire-host the SPIRE plugin-host test, also required by CI
 #   mise tasks          list every task
 
 [tools]
