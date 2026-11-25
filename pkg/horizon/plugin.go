@@ -285,7 +285,7 @@ func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x5
 	case "denied":
 		return nil, "horizon_denied", status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
 	default:
-		return nil, "horizon_error", status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
+		return nil, "horizon_error", status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", sanitizeField(result.Status))
 	}
 }
 
