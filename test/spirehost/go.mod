@@ -44,7 +44,7 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
-	github.com/spiffe/spire-api-sdk v1.15.3 // indirect
+	github.com/spiffe/spire-api-sdk v1.16.0 // indirect
 	github.com/twmb/murmur3 v1.2.0 // indirect
 	github.com/uber-go/tally/v4 v4.1.17 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
