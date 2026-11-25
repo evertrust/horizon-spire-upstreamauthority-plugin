@@ -34,6 +34,9 @@ import (
 //   - POST /api/v1/rfc5280/tc              (trust chain, multipart leaf PEM)
 //   - GET  /api/v1/rfc5280/tc/{pem}        (trust chain by leaf PEM)
 //
+// The trust chain follows the order query parameter the way Horizon does:
+// without it the chain starts with the leaf itself.
+//
 // By default its responses carry every field the horizon-go models require,
 // built from those models, so the plugin's typed decoding path is exercised.
 // MinimalResponses, SubmitStatus and OmitSubmitField produce responses the
@@ -59,6 +62,7 @@ type FakeHorizon struct {
 	LastSubmitBody map[string]any
 	LastSubmitWfl  string
 	LastTCLeaf     string // leaf PEM received by the last trust-chain request
+	LastTCOrder    string // order query parameter of the last trust-chain request
 
 	// Behaviour switches.
 	SubmitStatusCode int    // override for /api/v1/requests/submit (default 201)
@@ -295,10 +299,12 @@ func toMap(v any) map[string]any {
 
 func (f *FakeHorizon) handleTC(w http.ResponseWriter, r *http.Request) {
 	leaf := tcLeaf(r)
+	order := r.URL.Query().Get("order")
 
 	f.mtx.Lock()
 	f.tcCalls++
 	f.LastTCLeaf = leaf
+	f.LastTCOrder = order
 	status := f.TCStatusCode
 	if r.Method == http.MethodPost && f.TCPostStatusCode != 0 {
 		status = f.TCPostStatusCode
@@ -315,8 +321,16 @@ func (f *FakeHorizon) handleTC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	certs, err := f.trustChain(leaf, order)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"synthetic","message":"unreadable leaf or unknown order"}`))
+		return
+	}
+
 	var chain []any
-	for _, c := range []*x509.Certificate{f.Intermediate, f.Root} {
+	for _, c := range certs {
 		if minimal {
 			chain = append(chain, map[string]any{"pem": pemEncode(c)})
 			continue
@@ -329,6 +343,34 @@ func (f *FakeHorizon) handleTC(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(chain)
+}
+
+// trustChain orders the chain of leafPEM the way Horizon orders it for the
+// order query parameter. The default, "ltr", runs from the leaf itself to the
+// root; the "i" orders leave the leaf out. Read in Horizon 2.7.0 and in the
+// latest patch of 2.7 to 2.11, CertificateAuthorityManagerActor.
+func (f *FakeHorizon) trustChain(leafPEM, order string) ([]*x509.Certificate, error) {
+	switch order {
+	case "iltr":
+		return []*x509.Certificate{f.Intermediate, f.Root}, nil
+	case "irtl":
+		return []*x509.Certificate{f.Root, f.Intermediate}, nil
+	case "", "ltr", "rtl":
+	default:
+		return nil, errors.New("unknown trust chain order " + order)
+	}
+	block, _ := pem.Decode([]byte(leafPEM))
+	if block == nil {
+		return nil, errors.New("leaf is not PEM")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if order == "rtl" {
+		return []*x509.Certificate{f.Root, f.Intermediate, leaf}, nil
+	}
+	return []*x509.Certificate{leaf, f.Intermediate, f.Root}, nil
 }
 
 // tcLeaf extracts the leaf PEM from a trust-chain request: the "x509" form

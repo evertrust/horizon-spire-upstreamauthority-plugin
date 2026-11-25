@@ -326,6 +326,40 @@ dn_template = "CN={cn},O=Evertrust"
 			fatalSub:    "cannot be combined with a non-empty dn_template",
 		},
 		{
+			name: "dn_template with an attribute Horizon does not know is fatal",
+			hcl: baseHCL + `
+dn_template = "CN=spire,OU1=Platform"
+`,
+			expectFatal: true,
+			fatalSub:    `dn_template attribute "OU1" is not one Horizon accepts`,
+		},
+		{
+			name: "dn_template with an unfinished escape is fatal",
+			hcl: baseHCL + `
+dn_template = "CN=spire\\"
+`,
+			expectFatal: true,
+			fatalSub:    "unfinished backslash escape",
+		},
+		{
+			name: "upper-case standard dn_strategy combines with dn_template",
+			hcl: baseHCL + `
+dn_strategy = "URI"
+dn_template = "CN=spire,serialNumber=FR-001"
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, "CN=spire,serialNumber=FR-001", cfg.DNTemplate)
+			},
+		},
+		{
+			name: "retry_backoff above the delay cap is fatal",
+			hcl: baseHCL + `
+retry_backoff = "2m"
+`,
+			expectFatal: true,
+			fatalSub:    "retry_backoff must not exceed 1m0s",
+		},
+		{
 			name:        "garbage HCL is fatal",
 			hcl:         `this is not valid hcl {{`,
 			expectFatal: true,

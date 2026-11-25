@@ -24,12 +24,12 @@ Configuration in this document therefore controls how the intermediate CA is obt
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
 | `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
-| `dn_template`               | string   | no       | Full RFC 4514 DN string sent to Horizon as-is. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
+| `dn_template`               | string   | no       | RFC 4514 DN string, parsed into Horizon subject elements and checked at Configure. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
 | `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
 | `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). The enrollment submission is retried only when it never reached Horizon (DNS, connection or TLS failure), never after. Default `3`. |
-| `retry_backoff`             | duration | no       | Base delay for exponential backoff. Default `1s`.                                                                                     |
+| `retry_backoff`             | duration | no       | Base delay for exponential backoff, at most `1m`. Each retry doubles the delay up to `1m`, then applies ±50 % jitter. Default `1s`.                                                                                     |
 | `metrics_addr`              | string   | no       | Optional `host:port` for the Prometheus exposition endpoint. When unset, no listener is started.                                      |
 
 ## Authentication blocks
@@ -104,7 +104,7 @@ Builds a single-element DN of the form `CN=<value>` where the value comes from t
 
 ### `dn_template` (override mechanism)
 
-A comma-separated RFC 4514 DN string. Each entry is `TYPE=VALUE`. The plugin parses it, assigns implicit per-type indices (`cn.1`, `o.1`, `ou.1`, `ou.2`, …), and sends those as Horizon Subject elements.
+A comma-separated RFC 4514 DN string. Each entry is `TYPE=VALUE`. The plugin parses it, assigns implicit per-type indices (`cn.1`, `o.1`, `ou.1`, `ou.2`, …), and sends those as Horizon Subject elements. The template is checked at Configure, so a mistake fails there rather than at the first CA rotation.
 
 ```hcl
 dn_template = "CN=spire-intermediate,O=Evertrust,OU=Platform"
@@ -119,7 +119,8 @@ ou.1 = "Platform"
 ```
 
 Rules:
-- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme`.
+- `TYPE` is one of the attributes Horizon accepts, in any case: `cn`, `e`, `ou`, `st`, `l`, `o`, `c`, `dc`, `uid`, `serialNumber`, `surname`, `givenName`, `unstructuredAddress`, `unstructuredName`, `organizationIdentifier`, `uniqueIdentifier`, `street`, `description`, `t`. The plugin sends Horizon's spelling: `SERIALNUMBER=FR-001` becomes `serialNumber.1`. Any other attribute (`OU1`, `EMAILADDRESS`, `SN`) is a fatal Configure error.
+- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme` sends `Acme, Inc.`. A backslash escapes the character after it (`\\` is one backslash); a value ending in a lone backslash is a fatal Configure error.
 - Leading and trailing whitespace around each entry is trimmed.
 - Empty entries are skipped silently; an entry with no `=` or with an empty TYPE/VALUE is a fatal parse error.
 - Unicode is preserved (UTF-8). Invalid UTF-8 bytes are replaced with U+FFFD before being sent to Horizon.
@@ -166,7 +167,7 @@ When `metrics_addr` is set, the plugin exposes the following Prometheus series a
 
 | Metric                                            | Type      | Labels             | Meaning                                                                       |
 | ------------------------------------------------- | --------- | ------------------ | ----------------------------------------------------------------------------- |
-| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `horizon_error`, `horizon_pending`, `horizon_denied`, `enroll_build_failed`, `chain_decode_failed`, `stream_send_failed`). |
+| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `horizon_error`, `horizon_pending`, `horizon_denied`, `enroll_build_failed`, `chain_decode_failed`, `chain_rejected`, `stream_send_failed`). `chain_rejected` means Horizon issued a certificate the plugin's checks refused; see [troubleshooting](troubleshooting.md). |
 | `horizon_spire_mint_duration_seconds`             | histogram | -                  | End-to-end MintX509CA duration. Buckets sized to typical Horizon latency.     |
 | `horizon_spire_horizon_request_total`             | counter   | `path`, `status`   | Outbound HTTP requests issued to Horizon. `path` is the route template (`/api/v1/requests/submit`, `/api/v1/rfc5280/tc`, `/api/v1/rfc5280/tc/{pem}`), never the concrete path. `status` is bucketed (`2xx`/`3xx`/`4xx`/`5xx`/`error`/`oversize`). |
 

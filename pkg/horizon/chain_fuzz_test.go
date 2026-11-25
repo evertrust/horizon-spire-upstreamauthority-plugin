@@ -27,16 +27,21 @@ func FuzzDecodeOne(f *testing.F) {
 	})
 }
 
-// FuzzParseChain stress-tests the chain splitter with arbitrary leaf and
-// chain payloads. The combination of inputs is encoded as a single fuzz
-// argument by length-prefixing the leaf.
+// FuzzParseChain stress-tests the chain parser with arbitrary leaf and
+// chain payloads. The arbitrary leaf runs without a CSR key; the arbitrary
+// chain entry also runs under a valid leaf and key, so it reaches the
+// signature and self-signed-root checks.
 func FuzzParseChain(f *testing.F) {
+	root, rootKey := selfSignedCert(f, "root")
+	leaf, leafKey := signedBy(f, "leaf", root, rootKey)
+	validLeaf := toPEM(leaf)
+
 	f.Add("", "")
 	f.Add("not a cert", "")
 	f.Add("-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----", "")
-	f.Fuzz(func(t *testing.T, leaf, chain string) {
-		// Provide a one-element chain so parseChain reaches the
-		// self-signed-CA check.
-		_, _, _, _ = parseChain(leaf, []string{chain})
+	f.Add(validLeaf, toPEM(root))
+	f.Fuzz(func(t *testing.T, leafBlob, chain string) {
+		_, _, _, _ = parseChain(leafBlob, []string{chain}, nil)
+		_, _, _, _ = parseChain(validLeaf, []string{chain}, &leafKey.PublicKey)
 	})
 }

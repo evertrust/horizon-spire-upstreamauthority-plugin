@@ -301,6 +301,31 @@ func TestSubmitEnrollNotResentAfterClientTimeout(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load(), "a submission that reached Horizon must not be resent")
 }
 
+// A redirect from the endpoint is answered as an error, never followed: the
+// credentials headers would go to the host it names.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	t.Parallel()
+
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(other.Close)
+	var calls atomic.Int32
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+
+	c := newTestClient(t, &http.Client{}, redirecting.URL, noSleepRetryPolicy(3), nil)
+	_, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
+
+	var hse *httpStatusError
+	require.ErrorAs(t, err, &hse)
+	require.Equal(t, http.StatusTemporaryRedirect, hse.code)
+	require.Zero(t, elsewhere.Load(), "the redirect target must never be contacted")
+	require.Equal(t, int32(1), calls.Load(), "a redirect is not retried")
+}
+
 func TestSubmitEnrollRetriedWhenNeverSent(t *testing.T) {
 	t.Parallel()
 
@@ -353,8 +378,10 @@ func TestSubmitEnrollReadsTypedResponses(t *testing.T) {
 	require.Equal(t, "approved", res.Status)
 	require.Equal(t, "cert-1", res.CertificateID)
 	require.Contains(t, res.CertificatePEM, "BEGIN CERTIFICATE")
-	require.Len(t, res.ChainPEM, 2)
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the multipart upload must carry the leaf")
+	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
+	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM,
+		"the chain holds the issuers only, leaf to root")
 }
 
 // By the time the submit response arrives Horizon has issued. A response the
@@ -456,8 +483,9 @@ func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 
 	res, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
 	require.NoError(t, err)
-	require.Len(t, res.ChainPEM, 2)
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the GET path must carry the leaf")
+	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
+	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM)
 
 	require.InDelta(t, 1, requestCount(t, m, routeRequestSubmit, "2xx"), 0)
 	require.InDelta(t, 1, requestCount(t, m, routeTrustChain, "4xx"), 0)

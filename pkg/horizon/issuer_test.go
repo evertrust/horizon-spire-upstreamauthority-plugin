@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -119,6 +120,51 @@ func TestParseDNTemplate(t *testing.T) {
 
 	_, err = parseDNTemplate("")
 	require.Error(t, err)
+}
+
+// Horizon names subject elements after its own attribute spelling, so
+// serialNumber must reach it as serialNumber.1, whatever case the operator
+// wrote.
+func TestParseDNTemplateUsesHorizonAttributeNames(t *testing.T) {
+	t.Parallel()
+	for _, attr := range horizonDNAttributes {
+		for _, written := range []string{attr, strings.ToUpper(attr), strings.ToLower(attr)} {
+			out, err := parseDNTemplate(written + "=v")
+			require.NoError(t, err, written)
+			require.Equal(t, []SubjectElement{{Element: attr + ".1", Value: "v"}}, out, written)
+		}
+	}
+	require.Len(t, horizonDNAttributes, 19)
+
+	out, err := parseDNTemplate("SERIALNUMBER=FR-001, givenname=Ann, OU=a, ou=b")
+	require.NoError(t, err)
+	require.Equal(t, []SubjectElement{
+		{Element: "serialNumber.1", Value: "FR-001"},
+		{Element: "givenName.1", Value: "Ann"},
+		{Element: "ou.1", Value: "a"},
+		{Element: "ou.2", Value: "b"},
+	}, out, "indices count per attribute, whatever its case")
+}
+
+func TestParseDNTemplateRejectsAttributesHorizonDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	for _, tpl := range []string{"CN=a,OU1=b", "EMAILADDRESS=a@example.com", "SN=Doe", "CN=a,{cn}=b"} {
+		_, err := parseDNTemplate(tpl)
+		require.ErrorContains(t, err, "is not one Horizon accepts", tpl)
+	}
+}
+
+func TestParseDNTemplateResolvesEscapes(t *testing.T) {
+	t.Parallel()
+	out, err := parseDNTemplate(`O=Acme\, Inc., CN=back\\slash`)
+	require.NoError(t, err)
+	require.Equal(t, []SubjectElement{
+		{Element: "o.1", Value: "Acme, Inc."},
+		{Element: "cn.1", Value: `back\slash`},
+	}, out)
+
+	_, err = parseDNTemplate(`CN=dangling\`)
+	require.ErrorContains(t, err, "unfinished backslash escape")
 }
 
 func TestSpireValues(t *testing.T) {

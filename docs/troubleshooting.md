@@ -40,9 +40,14 @@ The plugin only consumes profiles that auto-approve enrollment requests. If your
 - Configure the Horizon profile to auto-approve, or
 - Use a separate profile dedicated to the SPIRE plugin.
 
-### 5. `last chain entry is not a self-signed CA`
+### 5. `verify Horizon chain: ...`
 
-Horizon's `/api/v1/rfc5280/tc` returned a chain whose final entry is not self-signed. The plugin refuses to promote a non-anchor to `UpstreamX509Roots`. Verify the issuing CA in Horizon is configured correctly (the chain must terminate at a self-signed root).
+The plugin checks what Horizon returns before SPIRE sees it. When a check fails, the mint fails with `verify Horizon chain:` followed by the check, the `horizon_spire_mint_total` outcome is `chain_rejected`, and an `ERROR` line names the Horizon certificate (`cert_id`). That certificate was issued and stays in Horizon: the plugin has no permission to revoke it, so revoke it there if your policy requires it. SPIRE retries the mint, and Horizon issues again, until the cause is fixed.
+
+- `issued certificate is not a CA allowed to sign certificates`: the Horizon profile issues an end-entity certificate (for example a server and client profile). SPIRE needs a CA: configure the profile to issue a certificate with basic constraints `CA:TRUE` and the `keyCertSign` key usage.
+- `issued certificate does not carry the CSR's public key`: the profile does not use the key of the CSR SPIRE submitted (for example it generates the key server-side). SPIRE holds only the CSR's private key and cannot sign with any other.
+- `chain is not signed in order`: a certificate in Horizon's chain is not signed by the next one. Check the issuing CA's chain in Horizon.
+- `last chain entry is not a self-signed CA`: Horizon's `/api/v1/rfc5280/tc` returned a chain that does not end at a self-signed root, usually because Horizon does not know the issuing CA's own issuer. Import the full chain up to the root into Horizon.
 
 ### 6. `metrics_addr is not a valid host:port listen address`
 

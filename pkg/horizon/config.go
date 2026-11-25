@@ -268,6 +268,12 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		// custom literal in dn_strategy combined with dn_template is ambiguous
 		addFatal("dn_strategy %q cannot be combined with a non-empty dn_template", cfg.DNStrategy)
 	}
+	if cfg.DNTemplate != "" {
+		// Parsed again at each mint; parsing here fails Configure instead.
+		if _, err := parseDNTemplate(cfg.DNTemplate); err != nil {
+			addFatal("%v", err)
+		}
+	}
 
 	// timeouts and retries
 	if raw.Timeout == "" {
@@ -299,6 +305,8 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 			addFatal("retry_backoff is not a valid duration: %v", err)
 		} else if d <= 0 {
 			addFatal("retry_backoff must be positive")
+		} else if d > maxRetryDelay {
+			addFatal("retry_backoff must not exceed %s", maxRetryDelay)
 		} else {
 			cfg.RetryBackoff = d
 		}
@@ -340,8 +348,9 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// isStandardDNStrategy matches case-insensitively, as pickDNValue does.
 func isStandardDNStrategy(s string) bool {
-	switch s {
+	switch strings.ToLower(s) {
 	case dnStrategyCN, dnStrategyDNS, dnStrategyURI, dnStrategyIP:
 		return true
 	}

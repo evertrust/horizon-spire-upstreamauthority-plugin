@@ -254,6 +254,11 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 	}
 	hc := *cfg.HTTPClient
 	hc.Transport = &horizonTransport{base: base}
+	// Never follow a redirect. The credentials ride in X-API-* headers,
+	// which net/http forwards to whatever host a redirect names, from https
+	// to plain http included; a client certificate would be offered there
+	// too. The 3xx comes back as an httpStatusError and is not retried.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	apiCfg := *cfg
 	apiCfg.HTTPClient = &hc
@@ -338,7 +343,7 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 	// blocked (404 or 405) on a stripped-down deployment.
 	var typed []models.CFCertificateResponse
 	undecoded, err := c.do(ctx, http.MethodPost, routeTrustChain, func(ctx context.Context) (*http.Response, error) {
-		v, resp, err := c.api.Rfc5280API.Rfc5280TcFile(ctx).X509([]byte(leafPEM)).Execute()
+		v, resp, err := c.api.Rfc5280API.Rfc5280TcFile(ctx).X509([]byte(leafPEM)).Order(trustChainOrder).Execute()
 		typed = v
 		return resp, err
 	})
@@ -356,7 +361,7 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 			return nil, false, fmt.Errorf("trust chain GET fallback path %d bytes exceeds %d byte limit; multipart POST returned %w", n, maxChainGETPathBytes, err)
 		}
 		undecoded, err = c.do(ctx, http.MethodGet, routeTrustChainPEM, func(ctx context.Context) (*http.Response, error) {
-			v, resp, err := c.api.Rfc5280API.Rfc5280TcPem(ctx, leafPEM).Execute()
+			v, resp, err := c.api.Rfc5280API.Rfc5280TcPem(ctx, leafPEM).Order(trustChainOrder).Execute()
 			typed = v
 			return resp, err
 		})
@@ -366,6 +371,12 @@ func (c *horizonAPIClient) fetchChain(ctx context.Context, leafPEM string) ([]st
 	}
 	return chainResult(typed, undecoded)
 }
+
+// trustChainOrder asks Horizon for the issuers of the leaf only, from its
+// issuer up to the root. Horizon's default order, "ltr", starts the chain
+// with the leaf itself (read in 2.7.0 and in the latest patch of every minor
+// from 2.7 to 2.11), which SPIRE would then receive twice.
+const trustChainOrder = "iltr"
 
 // maxChainGETPathBytes bounds the URL-encoded PEM length on the GET fallback
 // path. 6 KiB sits comfortably below the typical 8 KiB request-line limit on
