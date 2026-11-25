@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hashicorp/hcl"
+	"github.com/hashicorp/hcl/hcl/ast"
 )
 
 const (
@@ -160,12 +162,8 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		getEnv = func(string) string { return "" }
 	}
 
-	raw := &rawConfig{}
-	if err := hcl.Decode(raw, hclText); err != nil {
-		// Avoid echoing the offending HCL fragment from err.Error(): a
-		// mistyped block could surface a credential value into the gRPC
-		// status text. Only the type of failure is reported here.
-		diags.fatal("failed to decode plugin_data HCL block")
+	raw, ok := decodePluginData(hclText, &diags)
+	if !ok {
 		return nil, diags
 	}
 
@@ -184,6 +182,110 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		return nil, diags
 	}
 	return cfg, diags
+}
+
+// decodePluginData decodes plugin_data strictly. HCL v1 silently ignores a
+// key it has no field for, so a mistyped setting used to vanish: a misspelt
+// allowed_trust_domains left the allowlist empty, which permits every trust
+// domain. Every key is therefore checked against rawConfig before decoding:
+// unknown, repeated or wrongly shaped settings are fatal. The shape check
+// also keeps HCL v1 from panicking on input such as `endpoint{}`; any other
+// panic in the decoder is still turned into a diagnostic.
+func decodePluginData(hclText string, diags *diagnostics) (raw *rawConfig, ok bool) {
+	// Never echo the HCL parser's error: a mistyped block could surface a
+	// credential value into the gRPC status text.
+	const decodeFailed = "failed to decode plugin_data HCL block"
+	defer func() {
+		if recover() != nil {
+			raw, ok = nil, false
+			diags.fatal(decodeFailed)
+		}
+	}()
+
+	file, err := hcl.ParseString(hclText)
+	if err != nil {
+		diags.fatal(decodeFailed)
+		return nil, false
+	}
+	list, isList := file.Node.(*ast.ObjectList)
+	if !isList {
+		diags.fatal(decodeFailed)
+		return nil, false
+	}
+	before := len(*diags)
+	checkKeys(list, reflect.TypeFor[rawConfig](), "plugin_data", diags)
+	if len(*diags) > before {
+		return nil, false
+	}
+
+	raw = &rawConfig{}
+	if err := hcl.DecodeObject(raw, file.Node); err != nil {
+		diags.fatal(decodeFailed)
+		return nil, false
+	}
+	return raw, true
+}
+
+// checkKeys checks each key of list against the hcl tags of the struct type
+// st: a key must be known, set once, and have the shape of its field (a
+// single value, a list, a block, or a map of labels). Blocks are checked
+// recursively; the keys of a map are free.
+func checkKeys(list *ast.ObjectList, st reflect.Type, where string, diags *diagnostics) {
+	fields := hclFields(st)
+	seen := map[string]bool{}
+	for _, item := range list.Items {
+		name := strings.Trim(item.Keys[0].Token.Text, `"`)
+		field, known := fields[name]
+		if !known {
+			diags.fatal("unknown setting %q in %s", name, where)
+			continue
+		}
+		if seen[name] {
+			diags.fatal("%q is set more than once in %s", name, where)
+			continue
+		}
+		seen[name] = true
+		checkShape(item, name, field, diags)
+	}
+}
+
+func checkShape(item *ast.ObjectItem, name string, field reflect.Type, diags *diagnostics) {
+	obj, isObject := item.Val.(*ast.ObjectType)
+	_, isList := item.Val.(*ast.ListType)
+	switch {
+	case field.Kind() == reflect.Pointer && field.Elem().Kind() == reflect.Struct:
+		switch {
+		case !isObject:
+			diags.fatal("%q must be a block", name)
+		case len(item.Keys) > 1:
+			diags.fatal("%q must be a block without a label", name)
+		default:
+			checkKeys(obj.List, field.Elem(), name, diags)
+		}
+	case field.Kind() == reflect.Map:
+		if !isObject || len(item.Keys) > 1 {
+			diags.fatal("%q must be a block of key = value pairs", name)
+		}
+	case field.Kind() == reflect.Slice:
+		if !isList {
+			diags.fatal("%q must be a list", name)
+		}
+	default:
+		if isObject || isList || len(item.Keys) > 1 {
+			diags.fatal("%q must be a single value", name)
+		}
+	}
+}
+
+// hclFields maps the hcl tag of each field of st to the field's type.
+func hclFields(st reflect.Type) map[string]reflect.Type {
+	fields := make(map[string]reflect.Type, st.NumField())
+	for f := range st.Fields() {
+		if tag, _, _ := strings.Cut(f.Tag.Get("hcl"), ","); tag != "" {
+			fields[tag] = f.Type
+		}
+	}
+	return fields
 }
 
 // configFromRaw copies the fields that need no validation of their own.
