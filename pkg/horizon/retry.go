@@ -108,24 +108,26 @@ func (p *retryPolicy) shouldRetry(err error) bool {
 	return errors.As(err, &opErr)
 }
 
+// maxRetryDelay caps a single backoff delay before jitter. parseConfig
+// refuses a retry_backoff above it.
+const maxRetryDelay = time.Minute
+
 // delayFor computes the backoff duration for the given attempt. The base
-// delay doubles per attempt and is multiplied by a jitter factor in [0.5, 1.5)
-// so concurrent clients do not stampede a recovering Horizon. The shift is
-// capped at 30 to avoid signed-int64 overflow when an operator misconfigures
-// max_retries to a large value.
+// delay doubles per attempt up to maxRetryDelay and is multiplied by a jitter
+// factor in [0.5, 1.5) so concurrent clients do not stampede a recovering
+// Horizon. Doubling stops at the cap, so no max_retries and retry_backoff
+// combination can overflow into a zero or negative delay.
 func (p *retryPolicy) delayFor(attempt int) time.Duration {
 	if p.baseDelay <= 0 {
 		return 0
 	}
-	if attempt > 30 {
-		attempt = 30
+	d := p.baseDelay
+	for i := 0; i < attempt && d < maxRetryDelay; i++ {
+		d *= 2
 	}
-	// Go 1.13+ allows signed shift counts. attempt is clamped to [0, 30] so
-	// the resulting Duration cannot overflow int64.
-	multiplier := time.Duration(1) << attempt
-	base := multiplier * p.baseDelay
+	d = min(d, maxRetryDelay)
 	jitterFactor := 0.5 + p.jitter() // [0.5, 1.5)
-	return time.Duration(float64(base) * jitterFactor)
+	return time.Duration(float64(d) * jitterFactor)
 }
 
 // sleepCtx pauses for the supplied duration but cancels early if ctx is

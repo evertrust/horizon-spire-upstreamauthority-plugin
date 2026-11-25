@@ -111,7 +111,7 @@ func buildSubject(cfg *Config, csr *x509.CertificateRequest) ([]SubjectElement, 
 		// No DN element to populate; let Horizon's profile decide.
 		return nil, nil
 	}
-	return []SubjectElement{{Element: "cn.1", Type: "CN", Value: value}}, nil
+	return []SubjectElement{{Element: "cn.1", Value: value}}, nil
 }
 
 // pickDNValue extracts a single string from the CSR according to the given
@@ -142,9 +142,31 @@ func pickDNValue(strategy string, csr *x509.CertificateRequest) (string, error) 
 	}
 }
 
+// horizonDNAttributes are the subject attributes Horizon's WebRA enrollment
+// accepts, spelled as Horizon spells them in subject element names (the
+// IndexedDNElement names of the Horizon API, the table horizon-cli uses).
+var horizonDNAttributes = []string{
+	"cn", "e", "ou", "st", "l", "o", "c", "dc", "uid",
+	"serialNumber", "surname", "givenName", "unstructuredAddress", "unstructuredName",
+	"organizationIdentifier", "uniqueIdentifier", "street", "description", "t",
+}
+
+// horizonDNAttribute maps a lowercased dn_template attribute to Horizon's
+// spelling of it.
+var horizonDNAttribute = func() map[string]string {
+	m := make(map[string]string, len(horizonDNAttributes))
+	for _, a := range horizonDNAttributes {
+		m[strings.ToLower(a)] = a
+	}
+	return m
+}()
+
 // parseDNTemplate decodes a comma-separated RFC 4514-ish DN template into the
-// element list Horizon's WebRA enrollment expects. Indexing is implicit (each
-// occurrence increments the trailing `.N`).
+// element list Horizon's WebRA enrollment expects. Attributes are matched in
+// any case and sent in Horizon's spelling (serialNumber=1 becomes
+// serialNumber.1); an attribute Horizon does not know is an error. Indexing
+// is implicit (each occurrence increments the trailing `.N`), and backslash
+// escapes in values are resolved.
 func parseDNTemplate(tpl string) ([]SubjectElement, error) {
 	var (
 		out    []SubjectElement
@@ -159,12 +181,18 @@ func parseDNTemplate(tpl string) ([]SubjectElement, error) {
 		if eq <= 0 || eq == len(raw)-1 {
 			return nil, fmt.Errorf("dn_template entry %q is not in TYPE=VALUE form", raw)
 		}
-		typ := strings.ToUpper(strings.TrimSpace(raw[:eq]))
-		val := strings.TrimSpace(raw[eq+1:])
-		counts[typ]++
+		typ := strings.TrimSpace(raw[:eq])
+		attr, ok := horizonDNAttribute[strings.ToLower(typ)]
+		if !ok {
+			return nil, fmt.Errorf("dn_template attribute %q is not one Horizon accepts (%s)", typ, strings.Join(horizonDNAttributes, ", "))
+		}
+		val, err := unescapeDNValue(strings.TrimSpace(raw[eq+1:]))
+		if err != nil {
+			return nil, fmt.Errorf("dn_template entry %q: %w", raw, err)
+		}
+		counts[attr]++
 		out = append(out, SubjectElement{
-			Element: fmt.Sprintf("%s.%d", strings.ToLower(typ), counts[typ]),
-			Type:    typ,
+			Element: fmt.Sprintf("%s.%d", attr, counts[attr]),
 			Value:   val,
 		})
 	}
@@ -172,6 +200,31 @@ func parseDNTemplate(tpl string) ([]SubjectElement, error) {
 		return nil, errors.New("dn_template did not yield any subject elements")
 	}
 	return out, nil
+}
+
+// unescapeDNValue resolves backslash escapes in a dn_template value: `\,`
+// becomes `,` and `\\` becomes `\`. A value ending in a lone backslash is
+// an error.
+func unescapeDNValue(v string) (string, error) {
+	if !strings.ContainsRune(v, '\\') {
+		return v, nil
+	}
+	var (
+		b      strings.Builder
+		escape bool
+	)
+	for _, r := range v {
+		if !escape && r == '\\' {
+			escape = true
+			continue
+		}
+		escape = false
+		b.WriteRune(r)
+	}
+	if escape {
+		return "", errors.New("value ends with an unfinished backslash escape")
+	}
+	return b.String(), nil
 }
 
 // splitDNFields splits an RFC 4514 DN string by unescaped commas. Backslashes

@@ -15,22 +15,35 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/evertrust/horizon-go/v2/models"
 )
 
 // FakeHorizon is a minimal in-memory Horizon stub. It serves:
 //
 //   - POST /api/v1/requests/submit         (WebRA enroll)
+//   - POST /api/v1/rfc5280/tc              (trust chain, multipart leaf PEM)
 //   - GET  /api/v1/rfc5280/tc/{pem}        (trust chain by leaf PEM)
 //
-// Tests configure response behaviour via the public fields, then read counters
-// and the LastSubmitBody field for assertions.
+// The trust chain follows the order query parameter the way Horizon does:
+// without it the chain starts with the leaf itself.
+//
+// By default its responses carry every field the horizon-go models require,
+// built from those models, so the plugin's typed decoding path is exercised.
+// MinimalResponses, SubmitStatus and OmitSubmitField produce responses the
+// models reject, for the plugin's lenient fallback.
+//
+// Tests configure response behaviour via the public fields, then read counters,
+// the LastSubmitBody field, RequestAuths and Requests for assertions.
 type FakeHorizon struct {
 	srv *httptest.Server
 
@@ -44,18 +57,52 @@ type FakeHorizon struct {
 	mtx            sync.Mutex
 	submitCalls    int
 	tcCalls        int
+	requestAuths   []RequestAuth
+	requests       []SeenRequest
 	LastSubmitBody map[string]any
 	LastSubmitWfl  string
+	LastTCLeaf     string // leaf PEM received by the last trust-chain request
+	LastTCOrder    string // order query parameter of the last trust-chain request
 
 	// Behaviour switches.
 	SubmitStatusCode int    // override for /api/v1/requests/submit (default 201)
 	SubmitErrorBody  []byte // optional explicit error body for non-2xx
 	SubmitPending    bool   // when true, response certificate is nil (pending workflow)
 	TCStatusCode     int    // override for /api/v1/rfc5280/tc (default 200)
+	TCPostStatusCode int    // override for the multipart POST only, such as 404 to force the GET fallback
+
+	// MinimalResponses answers with only the fields the plugin reads, which
+	// the horizon-go models reject as incomplete.
+	MinimalResponses bool
+	// SubmitStatus overrides the request status of a successful submit,
+	// including with a value the horizon-go status enum does not know.
+	SubmitStatus string
+	// OmitSubmitField deletes one top-level field from the submit response.
+	OmitSubmitField string
 
 	// LeafOverride lets a test inject a custom leaf certificate PEM rather than
 	// signing the request's CSR with the canned intermediate.
 	LeafOverride string
+}
+
+// RequestAuth is the authentication material one request carried. The stub
+// records it for every request and authenticates nothing.
+type RequestAuth struct {
+	Path           string
+	APIID          string // X-API-ID
+	ServiceAccount string // X-API-SVA
+	Token          string // X-API-TOKEN
+	Authorization  string // Authorization
+}
+
+// SeenRequest records the request line and the plugin-identifying headers of
+// one request served.
+type SeenRequest struct {
+	Method      string
+	Path        string
+	RequestID   string // X-Request-Id
+	UserAgent   string
+	ContentType string
 }
 
 // NewFakeHorizon spins up a stub Horizon server with a freshly minted root +
@@ -95,10 +142,43 @@ func (f *FakeHorizon) TCCalls() int {
 	return f.tcCalls
 }
 
+// RequestAuths returns the authentication headers of every request served, in
+// arrival order.
+func (f *FakeHorizon) RequestAuths() []RequestAuth {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	return append([]RequestAuth(nil), f.requestAuths...)
+}
+
+// Requests returns the request line and headers of every request served, in
+// arrival order.
+func (f *FakeHorizon) Requests() []SeenRequest {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	return append([]SeenRequest(nil), f.requests...)
+}
+
 // Close shuts the stub server down. NewFakeHorizon already registers cleanup.
 func (f *FakeHorizon) Close() { f.srv.Close() }
 
 func (f *FakeHorizon) serve(w http.ResponseWriter, r *http.Request) {
+	f.mtx.Lock()
+	f.requestAuths = append(f.requestAuths, RequestAuth{
+		Path:           r.URL.Path,
+		APIID:          r.Header.Get("X-API-ID"),
+		ServiceAccount: r.Header.Get("X-API-SVA"),
+		Token:          r.Header.Get("X-API-TOKEN"),
+		Authorization:  r.Header.Get("Authorization"),
+	})
+	f.requests = append(f.requests, SeenRequest{
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		RequestID:   r.Header.Get("X-Request-Id"),
+		UserAgent:   r.Header.Get("User-Agent"),
+		ContentType: r.Header.Get("Content-Type"),
+	})
+	f.mtx.Unlock()
+
 	switch {
 	case r.URL.Path == "/api/v1/requests/submit" && r.Method == http.MethodPost:
 		f.handleSubmit(w, r)
@@ -152,44 +232,167 @@ func (f *FakeHorizon) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		leafPEM = f.signCSRFromBody(body)
 	}
 
-	resp := map[string]any{
-		"_id":      "req-1",
-		"module":   "webra",
-		"workflow": "enroll",
-		"profile":  body["profile"],
-		"holderId": "holder-1",
-	}
-	if pending {
-		resp["status"] = "pending"
-	} else {
-		resp["status"] = "approved"
-		resp["certificate"] = map[string]any{
-			"_id":         "cert-1",
-			"certificate": leafPEM,
-			"dn":          "CN=spire-intermediate",
-		}
-	}
+	resp := f.submitResponse(body, pending, leafPEM)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (f *FakeHorizon) handleTC(w http.ResponseWriter, _ *http.Request) {
+// submitResponse builds the submit response body: complete per the
+// horizon-go model by default, or shaped by the response switches.
+func (f *FakeHorizon) submitResponse(body map[string]any, pending bool, leafPEM string) map[string]any {
+	f.mtx.Lock()
+	minimal, statusOverride, omit := f.MinimalResponses, f.SubmitStatus, f.OmitSubmitField
+	f.mtx.Unlock()
+
+	profile, _ := body["profile"].(string)
+	requestStatus := "approved"
+	if pending {
+		requestStatus = "pending"
+	}
+	if statusOverride != "" {
+		requestStatus = statusOverride
+	}
+
+	var resp map[string]any
+	if minimal {
+		resp = map[string]any{
+			"_id":      "req-1",
+			"module":   "webra",
+			"workflow": "enroll",
+			"profile":  profile,
+		}
+		if !pending {
+			resp["certificate"] = map[string]any{"_id": "cert-1", "certificate": leafPEM}
+		}
+	} else {
+		now := time.Now().UnixMilli()
+		m := models.NewWebRAEnrollRequestOnSubmitResponse("webra", *models.NewWebRAEnrollRequestTemplateResponse(),
+			"enroll", "req-1", now, profile, now, models.REQUESTSTATUS_APPROVED)
+		if !pending {
+			m.SetCertificate(*models.NewCertificate("cert-1", leafPEM, "CN=spire-intermediate", false, "holder-1",
+				"CN=horizon-fake-intermediate", "ec-secp256r1", []models.CertificateMetadata{}, "webra",
+				now+3600_000, now, "pk-thumbprint", false, false, "01", "SHA256WITHECDSA",
+				[]models.SubjectAlternateName{}, "thumbprint"))
+		}
+		resp = toMap(m)
+	}
+	resp["status"] = requestStatus
+	if omit != "" {
+		delete(resp, omit)
+	}
+	return resp
+}
+
+// toMap round-trips v through JSON so a test switch can edit the result.
+func toMap(v any) map[string]any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		panic(err)
+	}
+	return m
+}
+
+func (f *FakeHorizon) handleTC(w http.ResponseWriter, r *http.Request) {
+	leaf := tcLeaf(r)
+	order := r.URL.Query().Get("order")
+
 	f.mtx.Lock()
 	f.tcCalls++
+	f.LastTCLeaf = leaf
+	f.LastTCOrder = order
 	status := f.TCStatusCode
+	if r.Method == http.MethodPost && f.TCPostStatusCode != 0 {
+		status = f.TCPostStatusCode
+	}
+	minimal := f.MinimalResponses
 	f.mtx.Unlock()
 	if status == 0 {
 		status = http.StatusOK
 	}
+	if status >= 400 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"synthetic","message":"forced by test"}`))
+		return
+	}
 
-	chain := []map[string]any{
-		{"pem": pemEncode(f.Intermediate)},
-		{"pem": pemEncode(f.Root)},
+	certs, err := f.trustChain(leaf, order)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"synthetic","message":"unreadable leaf or unknown order"}`))
+		return
+	}
+
+	var chain []any
+	for _, c := range certs {
+		if minimal {
+			chain = append(chain, map[string]any{"pem": pemEncode(c)})
+			continue
+		}
+		chain = append(chain, models.NewCFCertificateResponse("sha1", "sha256", c.Subject.String(),
+			[]models.CFDistinguishedName{}, []string{}, false, true, c.Issuer.String(), "ec-secp256r1",
+			[]string{"keyCertSign"}, c.NotAfter.UnixMilli(), c.NotBefore.UnixMilli(), pemEncode(c), "pk-thumbprint",
+			c.Issuer.String() == c.Subject.String(), "SHA256WITHECDSA", "ski"))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(chain)
+}
+
+// trustChain orders the chain of leafPEM the way Horizon orders it for the
+// order query parameter. The default, "ltr", runs from the leaf itself to the
+// root; the "i" orders leave the leaf out. Read in Horizon 2.7.0 and in the
+// latest patch of 2.7 to 2.11, CertificateAuthorityManagerActor.
+func (f *FakeHorizon) trustChain(leafPEM, order string) ([]*x509.Certificate, error) {
+	switch order {
+	case "iltr":
+		return []*x509.Certificate{f.Intermediate, f.Root}, nil
+	case "irtl":
+		return []*x509.Certificate{f.Root, f.Intermediate}, nil
+	case "", "ltr", "rtl":
+	default:
+		return nil, errors.New("unknown trust chain order " + order)
+	}
+	block, _ := pem.Decode([]byte(leafPEM))
+	if block == nil {
+		return nil, errors.New("leaf is not PEM")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if order == "rtl" {
+		return []*x509.Certificate{f.Root, f.Intermediate, leaf}, nil
+	}
+	return []*x509.Certificate{leaf, f.Intermediate, f.Root}, nil
+}
+
+// tcLeaf extracts the leaf PEM from a trust-chain request: the "x509" form
+// file of the multipart POST, or the path parameter of the GET.
+func tcLeaf(r *http.Request) string {
+	if r.Method == http.MethodGet {
+		leaf, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/rfc5280/tc/"))
+		if err != nil {
+			return ""
+		}
+		return leaf
+	}
+	file, _, err := r.FormFile("x509")
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	b, err := io.ReadAll(file)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // signCSRFromBody parses the CSR PEM out of the submit body and signs it with

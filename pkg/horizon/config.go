@@ -32,24 +32,25 @@ const (
 // rawConfig mirrors the HCL plugin_data block. Fields are decoded from HCL
 // before being normalised into a Config.
 type rawConfig struct {
-	Endpoint              string            `hcl:"endpoint"`
-	AllowInsecureEndpoint bool              `hcl:"allow_insecure_endpoint"`
-	PasswordAuth          *rawPasswordAuth  `hcl:"password_auth"`
-	CertAuth              *rawCertAuth      `hcl:"cert_auth"`
-	CABundlePath          string            `hcl:"ca_bundle_path"`
-	ProxyURL              string            `hcl:"proxy_url"`
-	Profile               string            `hcl:"profile"`
-	Owner                 string            `hcl:"owner"`
-	Team                  string            `hcl:"team"`
-	ContactEmail          string            `hcl:"contact_email"`
-	DNStrategy            string            `hcl:"dn_strategy"`
-	DNTemplate            string            `hcl:"dn_template"`
-	Labels                map[string]string `hcl:"labels"`
-	AllowedTrustDomains   []string          `hcl:"allowed_trust_domains"`
-	Timeout               string            `hcl:"timeout"`
-	MaxRetries            *int              `hcl:"max_retries"`
-	RetryBackoff          string            `hcl:"retry_backoff"`
-	MetricsAddr           string            `hcl:"metrics_addr"`
+	Endpoint              string                 `hcl:"endpoint"`
+	AllowInsecureEndpoint bool                   `hcl:"allow_insecure_endpoint"`
+	PasswordAuth          *rawPasswordAuth       `hcl:"password_auth"`
+	CertAuth              *rawCertAuth           `hcl:"cert_auth"`
+	ServiceAccountAuth    *rawServiceAccountAuth `hcl:"service_account_auth"`
+	CABundlePath          string                 `hcl:"ca_bundle_path"`
+	ProxyURL              string                 `hcl:"proxy_url"`
+	Profile               string                 `hcl:"profile"`
+	Owner                 string                 `hcl:"owner"`
+	Team                  string                 `hcl:"team"`
+	ContactEmail          string                 `hcl:"contact_email"`
+	DNStrategy            string                 `hcl:"dn_strategy"`
+	DNTemplate            string                 `hcl:"dn_template"`
+	Labels                map[string]string      `hcl:"labels"`
+	AllowedTrustDomains   []string               `hcl:"allowed_trust_domains"`
+	Timeout               string                 `hcl:"timeout"`
+	MaxRetries            *int                   `hcl:"max_retries"`
+	RetryBackoff          string                 `hcl:"retry_backoff"`
+	MetricsAddr           string                 `hcl:"metrics_addr"`
 }
 
 type rawPasswordAuth struct {
@@ -60,6 +61,11 @@ type rawPasswordAuth struct {
 type rawCertAuth struct {
 	ClientCertPath string `hcl:"client_cert_path"`
 	ClientKeyPath  string `hcl:"client_key_path"`
+}
+
+type rawServiceAccountAuth struct {
+	Name      string `hcl:"name"`
+	TokenPath string `hcl:"token_path"`
 }
 
 // PasswordAuthConfig carries primary identity credentials for header-based auth.
@@ -75,14 +81,24 @@ type CertAuthConfig struct {
 	ClientKeyPath  string
 }
 
+// ServiceAccountAuthConfig carries primary identity credentials for a Horizon
+// JWKS service account: the account name and the path of the JWT an identity
+// provider issued for it. Path only: the plugin re-reads the file on every
+// request and never renews the token itself, so a literal token would expire.
+type ServiceAccountAuthConfig struct {
+	Name      string
+	TokenPath string
+}
+
 // Config is the validated, normalised plugin configuration produced from the
 // HCL plugin_data block plus environment overrides.
 type Config struct {
 	Endpoint              string
 	AllowInsecureEndpoint bool
 
-	PasswordAuth *PasswordAuthConfig
-	CertAuth     *CertAuthConfig
+	PasswordAuth       *PasswordAuthConfig
+	CertAuth           *CertAuthConfig
+	ServiceAccountAuth *ServiceAccountAuthConfig
 
 	CABundlePath string
 	ProxyURL     string
@@ -191,10 +207,17 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		addWarn("allow_insecure_endpoint = true: TLS certificate verification is disabled for all Horizon traffic")
 	}
 
-	// primary auth: exactly one of password_auth or cert_auth
+	// primary auth: exactly one of password_auth, cert_auth or
+	// service_account_auth
+	authBlocks := 0
+	for _, set := range []bool{raw.PasswordAuth != nil, raw.CertAuth != nil, raw.ServiceAccountAuth != nil} {
+		if set {
+			authBlocks++
+		}
+	}
 	switch {
-	case raw.PasswordAuth != nil && raw.CertAuth != nil:
-		addFatal("password_auth and cert_auth are mutually exclusive")
+	case authBlocks > 1:
+		addFatal("password_auth, cert_auth and service_account_auth are mutually exclusive")
 	case raw.PasswordAuth != nil:
 		cfg.PasswordAuth = &PasswordAuthConfig{
 			APIID:  firstNonEmpty(raw.PasswordAuth.APIID, getEnv("HORIZON_API_ID")),
@@ -217,8 +240,19 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 		if cfg.CertAuth.ClientKeyPath == "" {
 			addFatal("cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required")
 		}
+	case raw.ServiceAccountAuth != nil:
+		cfg.ServiceAccountAuth = &ServiceAccountAuthConfig{
+			Name:      firstNonEmpty(raw.ServiceAccountAuth.Name, getEnv("HORIZON_SERVICE_ACCOUNT")),
+			TokenPath: firstNonEmpty(raw.ServiceAccountAuth.TokenPath, getEnv("HORIZON_SERVICE_ACCOUNT_TOKEN_PATH")),
+		}
+		if cfg.ServiceAccountAuth.Name == "" {
+			addFatal("service_account_auth.name (or HORIZON_SERVICE_ACCOUNT) is required")
+		}
+		if cfg.ServiceAccountAuth.TokenPath == "" {
+			addFatal("service_account_auth.token_path (or HORIZON_SERVICE_ACCOUNT_TOKEN_PATH) is required")
+		}
 	default:
-		addFatal("one of password_auth or cert_auth is required")
+		addFatal("one of password_auth, cert_auth or service_account_auth is required")
 	}
 
 	// profile
@@ -233,6 +267,12 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 	if cfg.DNTemplate != "" && !isStandardDNStrategy(cfg.DNStrategy) {
 		// custom literal in dn_strategy combined with dn_template is ambiguous
 		addFatal("dn_strategy %q cannot be combined with a non-empty dn_template", cfg.DNStrategy)
+	}
+	if cfg.DNTemplate != "" {
+		// Parsed again at each mint; parsing here fails Configure instead.
+		if _, err := parseDNTemplate(cfg.DNTemplate); err != nil {
+			addFatal("%v", err)
+		}
 	}
 
 	// timeouts and retries
@@ -265,6 +305,8 @@ func parseConfig(hclText string, getEnv func(string) string) (*Config, []Diagnos
 			addFatal("retry_backoff is not a valid duration: %v", err)
 		} else if d <= 0 {
 			addFatal("retry_backoff must be positive")
+		} else if d > maxRetryDelay {
+			addFatal("retry_backoff must not exceed %s", maxRetryDelay)
 		} else {
 			cfg.RetryBackoff = d
 		}
@@ -306,8 +348,9 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// isStandardDNStrategy matches case-insensitively, as pickDNValue does.
 func isStandardDNStrategy(s string) bool {
-	switch s {
+	switch strings.ToLower(s) {
 	case dnStrategyCN, dnStrategyDNS, dnStrategyURI, dnStrategyIP:
 		return true
 	}

@@ -57,6 +57,19 @@ func fixedJitter(v float64) func() float64 {
 	return func() float64 { return v }
 }
 
+// The delay doubles per attempt up to maxRetryDelay and stays there however
+// many attempts follow: the doubling must neither overflow into a zero or
+// negative delay nor grow without bound.
+func TestRetryDelayIsCapped(t *testing.T) {
+	t.Parallel()
+	rp := &retryPolicy{baseDelay: 10 * time.Second, jitter: fixedJitter(0.5)} // factor 1
+	require.Equal(t, 10*time.Second, rp.delayFor(0))
+	require.Equal(t, 40*time.Second, rp.delayFor(2))
+	for _, attempt := range []int{3, 30, 31, 62, 63, 64, 1000} {
+		require.Equal(t, maxRetryDelay, rp.delayFor(attempt), "attempt %d", attempt)
+	}
+}
+
 func TestRetryRunSuccessOnFirstAttempt(t *testing.T) {
 	t.Parallel()
 

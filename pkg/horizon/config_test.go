@@ -113,7 +113,7 @@ endpoint = "https://horizon.example.com"
 profile  = "p"
 `,
 			expectFatal: true,
-			fatalSub:    "one of password_auth or cert_auth is required",
+			fatalSub:    "one of password_auth, cert_auth or service_account_auth is required",
 		},
 		{
 			name: "both auth blocks is fatal",
@@ -122,6 +122,17 @@ endpoint = "https://horizon.example.com"
 profile  = "p"
 password_auth { api_id = "id" api_key = "key" }
 cert_auth     { client_cert_path = "/c" client_key_path = "/k" }
+`,
+			expectFatal: true,
+			fatalSub:    "mutually exclusive",
+		},
+		{
+			name: "service account and password auth is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+password_auth        { api_id = "id" api_key = "key" }
+service_account_auth { name = "spire" token_path = "/t" }
 `,
 			expectFatal: true,
 			fatalSub:    "mutually exclusive",
@@ -199,6 +210,60 @@ cert_auth {}
 			},
 		},
 		{
+			name: "valid service account auth",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth {
+  name       = "spire-server"
+  token_path = "/var/run/secrets/horizon/token"
+}
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Nil(t, cfg.PasswordAuth)
+				require.Nil(t, cfg.CertAuth)
+				require.NotNil(t, cfg.ServiceAccountAuth)
+				require.Equal(t, "spire-server", cfg.ServiceAccountAuth.Name)
+				require.Equal(t, "/var/run/secrets/horizon/token", cfg.ServiceAccountAuth.TokenPath)
+			},
+		},
+		{
+			name: "service account auth missing name is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth { token_path = "/t" }
+`,
+			expectFatal: true,
+			fatalSub:    "service_account_auth.name",
+		},
+		{
+			name: "service account auth missing token path is fatal",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth { name = "spire" }
+`,
+			expectFatal: true,
+			fatalSub:    "service_account_auth.token_path",
+		},
+		{
+			name: "service account auth from env",
+			hcl: `
+endpoint = "https://horizon.example.com"
+profile  = "p"
+service_account_auth {}
+`,
+			env: map[string]string{
+				"HORIZON_SERVICE_ACCOUNT":            "env-account",
+				"HORIZON_SERVICE_ACCOUNT_TOKEN_PATH": "/env/token",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, "env-account", cfg.ServiceAccountAuth.Name)
+				require.Equal(t, "/env/token", cfg.ServiceAccountAuth.TokenPath)
+			},
+		},
+		{
 			name: "ca_bundle_path from env",
 			hcl:  baseHCL,
 			env: map[string]string{
@@ -259,6 +324,40 @@ dn_template = "CN={cn},O=Evertrust"
 `,
 			expectFatal: true,
 			fatalSub:    "cannot be combined with a non-empty dn_template",
+		},
+		{
+			name: "dn_template with an attribute Horizon does not know is fatal",
+			hcl: baseHCL + `
+dn_template = "CN=spire,OU1=Platform"
+`,
+			expectFatal: true,
+			fatalSub:    `dn_template attribute "OU1" is not one Horizon accepts`,
+		},
+		{
+			name: "dn_template with an unfinished escape is fatal",
+			hcl: baseHCL + `
+dn_template = "CN=spire\\"
+`,
+			expectFatal: true,
+			fatalSub:    "unfinished backslash escape",
+		},
+		{
+			name: "upper-case standard dn_strategy combines with dn_template",
+			hcl: baseHCL + `
+dn_strategy = "URI"
+dn_template = "CN=spire,serialNumber=FR-001"
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, "CN=spire,serialNumber=FR-001", cfg.DNTemplate)
+			},
+		},
+		{
+			name: "retry_backoff above the delay cap is fatal",
+			hcl: baseHCL + `
+retry_backoff = "2m"
+`,
+			expectFatal: true,
+			fatalSub:    "retry_backoff must not exceed 1m0s",
 		},
 		{
 			name:        "garbage HCL is fatal",

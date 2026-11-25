@@ -37,7 +37,7 @@ type Plugin struct {
 	hooks struct {
 		getEnv           func(string) string
 		readFile         readFileFunc
-		newHorizonClient func(cfg *horizon.Configuration, retry *retryPolicy, metrics *metricsServer) (Client, error)
+		newHorizonClient func(cfg *horizon.Configuration, serviceAccount *serviceAccountAuth, retry *retryPolicy, metrics *metricsServer) (Client, error)
 	}
 }
 
@@ -94,13 +94,13 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
 	}
 
-	primaryHC, err := buildPrimaryAuth(cfg, p.hooks.readFile)
+	primaryHC, serviceAccount, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
 		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
 	retry := defaultRetryPolicy(cfg)
-	primaryClient, err := p.hooks.newHorizonClient(primaryHC, retry, metrics)
+	primaryClient, err := p.hooks.newHorizonClient(primaryHC, serviceAccount, retry, metrics)
 	if err != nil {
 		shutdownAll(metrics)
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
@@ -206,6 +206,10 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		// in SPIRE Server logs.
 		return status.Errorf(codes.Internal, "%v", err)
 	}
+	if result.Lenient {
+		logger.Warn("Horizon response did not match the horizon-go model; read only the fields the plugin needs",
+			"cert_id", result.CertificateID, "status", result.Status)
+	}
 
 	switch result.Status {
 	case "approved", "completed":
@@ -222,8 +226,16 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
 	}
 
-	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM)
+	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM, csr.PublicKey)
 	if err != nil {
+		// Horizon has issued by now, and the plugin holds no revoke
+		// permission: name the certificate so the operator can find it.
+		logger.Error("Horizon issued a certificate SPIRE cannot use; it stays in Horizon",
+			"cert_id", result.CertificateID, "error", err)
+		if isChainRejection(err) {
+			outcome = "chain_rejected"
+			return status.Errorf(codes.Internal, "verify Horizon chain: %v", err)
+		}
 		outcome = "chain_decode_failed"
 		return status.Errorf(codes.Internal, "decode chain: %v", err)
 	}
@@ -312,6 +324,8 @@ func primaryAuthLabel(cfg *Config) string {
 		return "password"
 	case cfg.CertAuth != nil:
 		return "cert"
+	case cfg.ServiceAccountAuth != nil:
+		return "service_account"
 	default:
 		return "none"
 	}

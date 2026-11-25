@@ -29,9 +29,9 @@ password_auth {
 }
 ```
 
-### 3. `password_auth and cert_auth are mutually exclusive`
+### 3. `password_auth, cert_auth and service_account_auth are mutually exclusive`
 
-Only one primary authentication mode is permitted. Pick one block and remove the other.
+Only one primary authentication mode is permitted. Keep one block and remove the others.
 
 ### 4. `Horizon profile returned status=pending`
 
@@ -40,9 +40,14 @@ The plugin only consumes profiles that auto-approve enrollment requests. If your
 - Configure the Horizon profile to auto-approve, or
 - Use a separate profile dedicated to the SPIRE plugin.
 
-### 5. `last chain entry is not a self-signed CA`
+### 5. `verify Horizon chain: ...`
 
-Horizon's `/api/v1/rfc5280/tc` returned a chain whose final entry is not self-signed. The plugin refuses to promote a non-anchor to `UpstreamX509Roots`. Verify the issuing CA in Horizon is configured correctly (the chain must terminate at a self-signed root).
+The plugin checks what Horizon returns before SPIRE sees it. When a check fails, the mint fails with `verify Horizon chain:` followed by the check, the `horizon_spire_mint_total` outcome is `chain_rejected`, and an `ERROR` line names the Horizon certificate (`cert_id`). That certificate was issued and stays in Horizon: the plugin has no permission to revoke it, so revoke it there if your policy requires it. SPIRE retries the mint, and Horizon issues again, until the cause is fixed.
+
+- `issued certificate is not a CA allowed to sign certificates`: the Horizon profile issues an end-entity certificate (for example a server and client profile). SPIRE needs a CA: configure the profile to issue a certificate with basic constraints `CA:TRUE` and the `keyCertSign` key usage.
+- `issued certificate does not carry the CSR's public key`: the profile does not use the key of the CSR SPIRE submitted (for example it generates the key server-side). SPIRE holds only the CSR's private key and cannot sign with any other.
+- `chain is not signed in order`: a certificate in Horizon's chain is not signed by the next one. Check the issuing CA's chain in Horizon.
+- `last chain entry is not a self-signed CA`: Horizon's `/api/v1/rfc5280/tc` returned a chain that does not end at a self-signed root, usually because Horizon does not know the issuing CA's own issuer. Import the full chain up to the root into Horizon.
 
 ### 6. `metrics_addr is not a valid host:port listen address`
 
@@ -70,6 +75,20 @@ The `REQ-002: ...` suffix is the Horizon-side diagnostic. Look it up in the Hori
 - Validation errors on `Subject` elements: revisit `dn_strategy` / `dn_template` against the Horizon profile schema. See [Subject DN in usage.md](usage.md#subject-dn).
 
 If the suffix is absent (only `returned HTTP <code>` is printed), Horizon either returned a non-JSON body (typically a reverse-proxy error page) or a body that did not match the envelope schema. Inspect Horizon-side logs using the `X-Request-Id` value the plugin propagates on every request.
+
+### 10. `read service account token`, `service account token file ... is empty` or `does not hold a single compact JWT`
+
+With `service_account_auth`, the plugin reads `token_path` at Configure and before every Horizon request. Check that the file is mounted where `token_path` points, is readable by the SPIRE Server user, and holds exactly one JWT. On Kubernetes, check the projected volume in the SPIRE Server pod spec. During a mint, an unreadable token fails the attempt before anything reaches Horizon, without retries; SPIRE Server tries the mint again later.
+
+### 11. `HTTP 401` with `service_account_auth`
+
+Horizon does not say why it refused a service-account token: the cause appears only in Horizon's technical logs, not in the response and not in audit events. Check, in order:
+
+- Horizon is `>= 2.10.0`.
+- `name` matches the service account declared in Horizon.
+- The account's JWKS holds the key that signed the token. With a JWKS URL, Horizon must be able to reach it (through its HTTP proxy if one is configured).
+- The token's claims satisfy the account's rules, typically `iss`, `aud` and `sub`. Decode the token's payload (it is base64url, not encrypted) to compare.
+- The token has not expired. The plugin never renews it; whatever writes the file must.
 
 ## Security warnings
 
