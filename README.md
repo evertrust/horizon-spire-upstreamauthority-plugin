@@ -126,7 +126,7 @@ Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install s
 | -------------- | ------------- | ------------- | ---------- | ---------------- |
 | `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.15.x`         |
 
-`service_account_auth` requires Horizon `>= 2.10.0`; the other authentication modes work from `2.7.0`. The Go version requirement applies only when building from source. Binary releases are statically linked and run on any modern Linux or macOS.
+`service_account_auth` requires Horizon `>= 2.10.0`; the other authentication modes work from `2.7.0`. The Go version requirement applies only when building from source. Release archives are statically linked Linux binaries for `amd64` and `arm64`, published with a `checksums.txt`, an SPDX SBOM per archive and a build provenance attestation (see [docs/install.md](docs/install.md)). On macOS, build from source.
 
 ## Features
 

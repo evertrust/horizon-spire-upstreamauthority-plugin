@@ -20,6 +20,7 @@ Pre-release validation against a real Horizon environment is in progress; `v0.1.
 - Operator label templates with `${spire.<key>}` substitution. Available variables: `spire.trust_domain`, `spire.spire_role`, `spire.issued_by`, `spire.plugin_version`. The plugin does not inject built-in labels of its own.
 - Trust chain fetch via `multipart/form-data` POST to `/api/v1/rfc5280/tc` per the `horizon-go/v2` SDK contract, with a path-parameter GET fallback bounded by a 6 KiB URL-length cap. Both ask for the issuers only (`order=iltr`): Horizon's default order starts the chain with the issued certificate itself, which SPIRE would otherwise receive twice.
 - Horizon calls go through the `horizon-go/v2` generated client, with typed request bodies and typed responses. A response the `horizon-go` model rejects (a missing field the model requires, a status value it does not know) is read for the few fields the plugin needs and logged as a warning instead of failing the mint, because Horizon has already issued by then.
+- Release archives for Linux `amd64` and `arm64`, each with an SPDX SBOM, listed in `checksums.txt` and covered by a GitHub build provenance attestation.
 - Test infrastructure: race-clean unit tests, Go fuzz targets for the parsers, testcontainers-go end-to-end harness against a real Horizon `2.8` instance with vendored fixtures, SPIRE plugin-host conformance smoke test isolated in a sub-module.
 
 [Unreleased]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/compare/main...HEAD
