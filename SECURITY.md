@@ -2,29 +2,25 @@
 
 ## Supported versions
 
-The Horizon SPIRE UpstreamAuthority Plugin follows semantic versioning. Until `v1.0.0`, only the latest minor version receives security fixes.
+The Horizon SPIRE UpstreamAuthority Plugin follows semantic versioning. Security fixes are released for the latest minor version of the current major version.
 
-| Version         | Supported |
-| --------------- | --------- |
-| `0.1.x` (latest)| Yes       |
-| Older `0.x`     | No        |
+| Version | Supported |
+| ------- | --------- |
+| `1.0.x` | Yes       |
 
 ## Reporting a vulnerability
 
-Please report suspected security vulnerabilities privately to the Evertrust security team:
+Report suspected vulnerabilities privately to the Evertrust CSIRT at `csirt@evertrust.fr`. Do not open a public GitHub issue.
 
-- Email: `csirt@evertrust.fr`
-- PGP key: published at https://www.evertrust.io/.well-known/security.txt
+Encrypt the report with the CSIRT key:
 
-Include a description of the issue, reproduction steps, the plugin version, the SPIRE Server version, and the impact you observed. Do not open a public GitHub issue for security reports.
+- `Evertrust CSIRT <csirt@evertrust.fr>`, RSA 4096
+- Fingerprint `00C2 634A 9C25 79AA D917 92AC 1FE1 9D44 E6CC 102B`
+- Published at https://docs.evertrust.fr/security/pgp-key.asc
 
-## Disclosure timeline
+Include a description of the issue, reproduction steps, the plugin, SPIRE Server and Horizon versions, and the impact you observed.
 
-We aim to:
-
-1. Acknowledge receipt within 3 business days.
-2. Confirm the vulnerability and provide an initial assessment within 10 business days.
-3. Release a fix and a public advisory within 90 days, coordinating disclosure with the reporter where appropriate.
+Evertrust's vulnerability disclosure policy is at https://docs.evertrust.fr/security. Once the CSIRT has triaged a report, the maintainers publish a GitHub security advisory for this repository and request a CVE where one applies.
 
 ## Scope
 

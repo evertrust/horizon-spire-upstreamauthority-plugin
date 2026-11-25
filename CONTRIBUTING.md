@@ -4,7 +4,7 @@ Thank you for considering a contribution to the Horizon SPIRE UpstreamAuthority 
 
 ## Reporting issues
 
-Please report bugs and feature requests through [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server version, Horizon version, plugin version, the relevant section of your `server.conf` (with secrets redacted), and the SPIRE Server log around the failure.
+Please report bugs and feature requests through [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server, Horizon and plugin versions, the error message, and the `request_id` from the failing log line. Do not paste `server.conf` or unredacted logs into a public issue. Evertrust customers should contact Evertrust support instead, which can take configuration and logs privately.
 
 For suspected security issues, do **not** open a public issue; see [SECURITY.md](SECURITY.md).
 

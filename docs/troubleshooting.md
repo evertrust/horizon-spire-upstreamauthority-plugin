@@ -117,4 +117,8 @@ The plugin emits a `WARN` log when `allow_insecure_endpoint = true` regardless o
 
 ## Reporting bugs
 
-Open a GitHub issue with the SPIRE Server version, Horizon version, plugin version, the relevant section of `server.conf` (with secrets redacted), and the `request_id` from a failing `MintX509CA` log line.
+Evertrust customers: contact Evertrust support. Support can take your `server.conf`, logs and Horizon details privately.
+
+Community reports go to [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server, Horizon and plugin versions, the error message, and the `request_id` from a failing `MintX509CA` log line. Do not paste `server.conf` or unredacted logs into a public issue: they name your endpoints and may hold credentials.
+
+Security issues follow [SECURITY.md](../SECURITY.md), never a public issue.
