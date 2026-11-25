@@ -12,9 +12,22 @@
 version: 2
 
 updates:
-  # Production module.
+  # Both Go modules, in one block and one pull request.
+  #
+  # test/spirehost is a build-tagged sub-module that keeps the
+  # github.com/spiffe/spire dependency tree out of the production go.mod, but
+  # it requires the root module through a replace directive. A root bump that
+  # lands without the matching spirehost change leaves spirehost untidy (#34,
+  # #41), and a spirehost bump can need an indirect requirement Dependabot
+  # does not touch by default (#40 moved SPIRE to v1.16.0 and left
+  # spire-api-sdk at v1.15.3, which no longer compiles). So:
+  #   - `directories` puts both modules in one update, and the group turns a
+  #     week of minor and patch bumps into one pull request across both;
+  #   - `dependency-type: all` lets Dependabot move indirect requirements too.
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /test/spirehost
     schedule:
       interval: weekly
       day: monday
@@ -23,6 +36,8 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    allow:
+      - dependency-type: all
     groups:
       go-minor-and-patch:
         applies-to: version-updates
@@ -33,45 +48,6 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-    ignore:
-      # google.golang.org/grpc v1.84.0 is still affected by
-      # GHSA-2v4p-qf9q-27wj (CVE-2026-84445): the fix was reapplied on the
-      # v1.84.0-dev branch only after v1.84.0 was cut, so upgrading to it
-      # reopens the vulnerability while Dependabot considers it patched
-      # (its first-patched-version for the 1.83 line is 1.83.2). Block that
-      # one release; v1.84.1 and later are allowed through.
-      - dependency-name: google.golang.org/grpc
-        versions:
-          - "1.84.0"
-
-  # Build-tagged conformance sub-module. It exists to keep the
-  # github.com/spiffe/spire dependency tree out of the production go.mod,
-  # so it is updated on its own schedule and never grouped with the root.
-  - package-ecosystem: gomod
-    directory: /test/spirehost
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Paris
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      spirehost-minor-and-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-      spirehost-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
-    ignore:
-      # Same hold as the root module. See above.
-      - dependency-name: google.golang.org/grpc
-        versions:
-          - "1.84.0"
 
   # Workflow actions. These are the ones that silently rotted.
   - package-ecosystem: github-actions
