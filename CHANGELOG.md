@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-Pre-release validation against a real Horizon environment is in progress; `v0.1.0` will be tagged once that validation succeeds.
+First release. This section becomes `1.0.0` when the version is tagged.
 
 ### Added
 

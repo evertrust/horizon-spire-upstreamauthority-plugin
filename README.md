@@ -90,7 +90,7 @@ sequenceDiagram
 
 ## Quickstart
 
-1. Until `v0.1.0` is tagged, build from source: `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. After tagging, signed release binaries will be published on the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page. Copy the binary to the SPIRE plugin directory.
+1. Download the archive for your platform from the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page, or build from source: `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. Copy the binary to the SPIRE plugin directory.
 2. Compute the SHA-256 checksum of the binary and remember it.
 3. Add the following block to `server.conf`:
 
@@ -117,15 +117,11 @@ sequenceDiagram
 
 Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install steps: [docs/install.md](docs/install.md).
 
-## Status
-
-`v0.1.0` is in pre-release validation. No tag has been cut yet; build from source while the operator-driven validation against a real Horizon environment completes. See [SECURITY.md](SECURITY.md) for the supported-versions policy.
-
 ## Compatibility matrix
 
 | Plugin version | SPIRE Server  | Horizon       | Go (build) | spire-plugin-sdk |
 | -------------- | ------------- | ------------- | ---------- | ---------------- |
-| `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.15.x`         |
+| `1.0.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.16.x`         |
 
 `service_account_auth` requires Horizon `>= 2.10.0`; the other authentication modes work from `2.7.0`. The Go version requirement applies only when building from source. Release archives are statically linked Linux binaries for `amd64` and `arm64`, published with a `checksums.txt`, an SPDX SBOM per archive and a build provenance attestation (see [docs/install.md](docs/install.md)). On macOS, build from source.
 
