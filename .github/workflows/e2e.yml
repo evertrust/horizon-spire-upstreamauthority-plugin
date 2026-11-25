@@ -43,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: gate
     if: ${{ needs.gate.outputs.run-e2e == 'true' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -54,6 +57,25 @@ jobs:
           echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-7.0.list
           sudo apt-get update
           sudo apt-get install -y mongodb-database-tools
+      - name: Fetch Harbor credentials via Vault
+        uses: hashicorp/vault-action@v4
+        with:
+          url: ${{ vars.VAULT_ADDR }}
+          method: ${{ vars.VAULT_AUTH_METHOD }}
+          path: ${{ vars.VAULT_AUTH_PATH }}
+          secrets: |
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry registry | REGISTRY_HOST ;
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry project | REGISTRY_URL ;
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry username | REGISTRY_USERNAME ;
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry password | REGISTRY_PASSWORD ;
+
+      - name: Log in to Harbor
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY_HOST }}
+          username: ${{ env.REGISTRY_USERNAME }}
+          password: ${{ env.REGISTRY_PASSWORD }}
+
       - name: Run E2E
         env:
           HORIZON_LICENSE: ${{ secrets.HORIZON_LICENSE }}
