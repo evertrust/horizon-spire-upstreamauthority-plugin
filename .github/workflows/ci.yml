@@ -49,3 +49,18 @@ jobs:
         with:
           cache: true
       - run: mise run lint
+
+  # The conformance test loads the plugin into SPIRE's own plugin host. It
+  # lives in the test/spirehost module behind the spire_host build tag, so no
+  # other job compiles it: when #40 moved that module to SPIRE v1.16.0 without
+  # the matching spire-api-sdk, tidy, vet, tests and lint all stayed green and
+  # only the Nightly run would have noticed. Run it on every pull request.
+  spire-host:
+    name: SPIRE host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache: true
+      - run: mise run spire-host
