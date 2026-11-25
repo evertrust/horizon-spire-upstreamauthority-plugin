@@ -30,8 +30,9 @@ sequenceDiagram
     P->>H: POST /api/v1/requests/submit<br/>(profile, CSR, labels, owner/team)<br/>X-Api-ID / X-Api-Key, mTLS,<br/>or X-API-SVA / X-API-TOKEN
     H->>H: Apply WebRA profile<br/>(approval policy, CA selection, validity)
     H-->>P: Issued intermediate + chain (PEM)
-    P->>H: GET /api/v1/rfc5280/tc<br/>(fetch upstream roots)
+    P->>H: POST /api/v1/rfc5280/tc (multipart)<br/>issuers only (order=iltr), GET fallback
     H-->>P: Trust chain bundle
+    P->>P: Check certificate and chain<br/>(CSR key, CA + keyCertSign,<br/>signatures, self-signed root)
     P-->>SS: X509CA { cert, upstream_chain, roots }
     SS->>SS: Store intermediate key + cert<br/>Trust bundle propagated to agents
 ```

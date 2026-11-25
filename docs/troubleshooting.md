@@ -4,7 +4,7 @@ This page lists the most common operator-facing issues. For configuration field 
 
 ## Diagnose
 
-The plugin emits `INFO` on lifecycle (Configure complete, MintX509CA OK), `WARN` on retries and deprecated config, `ERROR` on parsable failure. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
+The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails or Horizon issues a certificate SPIRE cannot use. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
 
 ## Top issues
 
@@ -57,9 +57,9 @@ The plugin checks what Horizon returns before SPIRE sees it. When a check fails,
 
 The plugin shuts down the previous metrics listener before binding the new one, so a Configure RPC with the same `metrics_addr` should succeed. If the address is held by another process, Configure fails. Either change `metrics_addr` to a free port or stop the conflicting process.
 
-### 8. `client_key is required for mTLS authentication`
+### 8. `cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required`
 
-Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set. If you supply one via env (`HORIZON_CLIENT_CERT_PATH`) and one via HCL, the plugin still requires both to be non-empty.
+Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set, and Configure names the one that is missing (`cert_auth.client_cert_path (or HORIZON_CLIENT_CERT_PATH) is required` for the certificate). Each can come from HCL or, when the HCL field is empty, from its environment variable; one from each is fine, but both must end up non-empty.
 
 ### 9. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
 
