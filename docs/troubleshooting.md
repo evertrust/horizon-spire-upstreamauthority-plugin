@@ -42,7 +42,7 @@ The plugin only consumes profiles that auto-approve enrollment requests. If your
 
 ### 5. `verify Horizon chain: ...`
 
-The plugin checks what Horizon returns before SPIRE sees it. When a check fails, the mint fails with `verify Horizon chain:` followed by the check, the `horizon_spire_mint_total` outcome is `chain_rejected`, and an `ERROR` line names the Horizon certificate (`cert_id`). That certificate was issued and stays in Horizon: the plugin has no permission to revoke it, so revoke it there if your policy requires it. SPIRE retries the mint, and Horizon issues again, until the cause is fixed.
+The plugin checks what Horizon returns before SPIRE sees it. When a check fails, the mint fails with `verify Horizon chain:` followed by the check, the `horizon_spire_mint_total` outcome is `chain_rejected`, and an `ERROR` line names the Horizon certificate (`cert_id`). That certificate was issued and stays in Horizon: the plugin has no permission to revoke it, so revoke it there if your policy requires it. The plugin then stops submitting for a while (see item 12) instead of letting SPIRE's retries issue a new certificate every 10 seconds.
 
 - `issued certificate is not a CA allowed to sign certificates`: the Horizon profile issues an end-entity certificate (for example a server and client profile). SPIRE needs a CA: configure the profile to issue a certificate with basic constraints `CA:TRUE` and the `keyCertSign` key usage.
 - `issued certificate does not carry the CSR's public key`: the profile does not use the key of the CSR SPIRE submitted (for example it generates the key server-side). SPIRE holds only the CSR's private key and cannot sign with any other.
@@ -89,6 +89,27 @@ Horizon does not say why it refused a service-account token: the cause appears o
 - The account's JWKS holds the key that signed the token. With a JWKS URL, Horizon must be able to reach it (through its HTTP proxy if one is configured).
 - The token's claims satisfy the account's rules, typically `iss`, `aud` and `sub`. Decode the token's payload (it is base64url, not encrypted) to compare.
 - The token has not expired. The plugin never renews it; whatever writes the file must.
+
+### 12. `not submitting to Horizon before <time>: the last mint failed after Horizon acted on its request`
+
+SPIRE Server retries a failed CA preparation every 10 seconds. When a mint fails after Horizon has acted on the request, each retry would leave another certificate or request in Horizon, so the plugin stops submitting for a while and answers SPIRE with `Unavailable`, `horizon_spire_mint_total{outcome="circuit_open"}`, without calling Horizon.
+
+It opens after a mint ends with one of these outcomes:
+
+| Outcome | What Horizon has |
+| --- | --- |
+| `chain_rejected`, `chain_decode_failed` | an issued certificate SPIRE cannot use (item 5) |
+| `chain_fetch_failed` | an issued certificate whose trust chain the plugin could not fetch |
+| `horizon_response_unreadable` | an accepted request whose answer the plugin could not read |
+| `horizon_pending` | a request waiting for approval (item 4) |
+| `horizon_denied` | a denied request |
+| `submit_outcome_unknown` | a request that reached Horizon and then failed with a 5xx, a timeout or a dropped connection: Horizon may have issued |
+
+A failure before the request reaches Horizon, or a 4xx answer from Horizon (a refused request creates nothing), does not open it.
+
+The first wait is 5 minutes. When it is over, one mint goes through; if that one fails the same way, the wait doubles, up to 1 hour. A successful mint closes it. The error names the failure, the certificate ID when there is one, and the time of the next attempt; an `ERROR` log line says the same when it opens.
+
+Fix the cause first, usually the Horizon profile. Then restart SPIRE Server, or have it reconfigure the plugin, to try again at once instead of waiting.
 
 ## Security warnings
 

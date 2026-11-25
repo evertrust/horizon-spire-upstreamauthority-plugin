@@ -33,6 +33,7 @@ type Plugin struct {
 	config  *Config
 	primary Client
 	metrics *metricsServer
+	breaker *mintBreaker
 
 	hooks struct {
 		getEnv           func(string) string
@@ -48,7 +49,7 @@ var _ pluginsdk.NeedsLogger = (*Plugin)(nil)
 // New returns a Plugin with default hooks wired to the real OS and
 // horizon-go/v2 client factory. Tests substitute the hooks directly.
 func New() *Plugin {
-	p := &Plugin{}
+	p := &Plugin{breaker: newMintBreaker(time.Now)}
 	p.hooks.getEnv = os.Getenv
 	p.hooks.readFile = os.ReadFile
 	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
@@ -111,6 +112,9 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.primary = primaryClient
 	p.metrics = metrics
 	p.mtx.Unlock()
+	// A reconfigure is the operator acting on the problem: let the next mint
+	// reach Horizon without waiting.
+	p.breaker.reset()
 
 	if l := p.snapshotLogger(); l != nil {
 		l.Info(
@@ -176,16 +180,26 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	}
 	logger = logger.With("trust_domain", trustDomain)
 
+	if ok, retryAt, cause := p.breaker.admit(); !ok {
+		outcome = "circuit_open"
+		return status.Errorf(codes.Unavailable,
+			"not submitting to Horizon before %s: the last mint failed after Horizon acted on its request (%s); fix the cause, then restart SPIRE Server or reconfigure the plugin to try again now",
+			retryAt.UTC().Format(time.RFC3339), cause)
+	}
+
 	ctx := withRequestID(stream.Context(), requestID)
 	result, outcome, err := enrollWithHorizon(ctx, primary, cfg, csr, req.GetCsr(), version, logger)
 	if err != nil {
+		p.recordMintFailure(outcome, "", logger)
 		return err
 	}
 
 	resp, outcome, err := mintResponse(result, csr, logger)
 	if err != nil {
+		p.recordMintFailure(outcome, result.CertificateID, logger)
 		return err
 	}
+	p.breaker.succeeded()
 
 	if err := stream.Send(resp); err != nil {
 		outcome = "stream_send_failed"
@@ -236,7 +250,7 @@ func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x5
 		// SubmitEnroll already prefixes its error with "submit enroll:";
 		// re-wrapping here would produce "submit enroll: submit enroll: ..."
 		// in SPIRE Server logs.
-		return nil, "horizon_error", status.Errorf(codes.Internal, "%v", err)
+		return nil, submitFailureOutcome(err), status.Errorf(codes.Internal, "%v", err)
 	}
 	if result.Lenient {
 		logger.Warn("Horizon response did not match the horizon-go model; read only the fields the plugin needs",
@@ -281,6 +295,23 @@ func mintResponse(result *EnrollResult, csr *x509.CertificateRequest, logger hcl
 		X509CaChain:       toPluginCerts(caChain),
 		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
 	}, "", nil
+}
+
+// recordMintFailure opens the mint breaker when Horizon acted on the request
+// that failed, so SPIRE's 10-second retries stop creating certificates or
+// requests in Horizon.
+func (p *Plugin) recordMintFailure(outcome, certID string, logger hclog.Logger) {
+	if !breakerOutcomes[outcome] {
+		return
+	}
+	cause := outcome
+	if certID != "" {
+		cause += ", certificate " + certID
+	}
+	p.breaker.failedAfterHorizonActed(cause)
+	_, retryAt, _ := p.breaker.admit()
+	logger.Error("Mint failed after Horizon acted on the request; not submitting again until the wait is over",
+		"outcome", outcome, "cert_id", certID, "retry_at", retryAt.UTC().Format(time.RFC3339))
 }
 
 func (p *Plugin) snapshotState() (*Config, Client, string, *metricsServer) {
