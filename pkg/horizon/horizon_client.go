@@ -287,7 +287,9 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 // waiting for the response, an unreadable response, a failed trust-chain
 // fetch) returns an error without the certificate, and SPIRE's next mint
 // attempt submits a new request. The plugin never resubmits a CSR itself, but
-// each failed SPIRE attempt can still leave one issued certificate in Horizon.
+// each failed SPIRE attempt can still leave one issued certificate in Horizon;
+// the errors that mean so (chainFetchError, unreadableResponseError,
+// requestSentError) open the mint breaker, which bounds those attempts.
 // For the same reason a response the horizon-go model rejects is read
 // leniently rather than failed: see enrollResult.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
@@ -306,13 +308,13 @@ func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) 
 
 	result, err := enrollResult(typed, undecoded)
 	if err != nil {
-		return nil, err
+		return nil, &unreadableResponseError{err: err}
 	}
 
 	if result.Status == "approved" || result.Status == "completed" {
 		chain, lenient, err := c.fetchChain(ctx, result.CertificatePEM)
 		if err != nil {
-			return nil, fmt.Errorf("fetch trust chain: %w", err)
+			return nil, &chainFetchError{err: err}
 		}
 		result.ChainPEM = chain
 		result.Lenient = result.Lenient || lenient
