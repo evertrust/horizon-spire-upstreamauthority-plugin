@@ -1,10 +1,7 @@
 // Copyright 2026 Evertrust SAS
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testutil provides shared test helpers for the Horizon SPIRE
-// UpstreamAuthority plugin, including an in-memory Horizon stub that serves
-// the small subset of endpoints the plugin uses.
-package testutil
+package horizon
 
 import (
 	"crypto/ecdsa"

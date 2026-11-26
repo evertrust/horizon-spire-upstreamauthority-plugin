@@ -20,8 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/testutil"
 )
 
 // SPIRE retries a failed CA preparation every 10 seconds with no backoff.
@@ -31,7 +29,7 @@ import (
 // the plugin from submitting again, and which do not.
 
 // breakerPlugin configures a plugin against fh with a settable breaker clock.
-func breakerPlugin(t *testing.T, fh *testutil.FakeHorizon) (*Plugin, *steppedClock) {
+func breakerPlugin(t *testing.T, fh *FakeHorizon) (*Plugin, *steppedClock) {
 	t.Helper()
 	p := configurePluginAgainst(t, fh, func(string) ([]byte, error) { return nil, errors.New("no file") }, `
 password_auth {
@@ -74,7 +72,7 @@ func mintOnce(t *testing.T, p *Plugin) error {
 
 // endEntityLeaf makes FakeHorizon issue a server and client certificate, which
 // the chain checks reject.
-func endEntityLeaf(t *testing.T, fh *testutil.FakeHorizon) {
+func endEntityLeaf(t *testing.T, fh *FakeHorizon) {
 	t.Helper()
 	key := newKey(t)
 	tmpl := &x509.Certificate{
@@ -86,26 +84,26 @@ func endEntityLeaf(t *testing.T, fh *testutil.FakeHorizon) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, fh.Intermediate, &key.PublicKey, fh.IntKey)
 	require.NoError(t, err)
-	fh.LeafOverride = testutil.EncodePEM(der)
+	fh.LeafOverride = EncodePEM(der)
 }
 
 func TestBreakerOpensOnFailuresAfterHorizonActed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name    string
-		setup   func(*testing.T, *testutil.FakeHorizon)
+		setup   func(*testing.T, *FakeHorizon)
 		outcome string
 	}{
-		{"request pending approval", func(_ *testing.T, fh *testutil.FakeHorizon) { fh.SubmitPending = true }, "horizon_pending"},
-		{"request denied", func(_ *testing.T, fh *testutil.FakeHorizon) { fh.SubmitStatus = "denied" }, "horizon_denied"},
+		{"request pending approval", func(_ *testing.T, fh *FakeHorizon) { fh.SubmitPending = true }, "horizon_pending"},
+		{"request denied", func(_ *testing.T, fh *FakeHorizon) { fh.SubmitStatus = "denied" }, "horizon_denied"},
 		{"issued certificate rejected", endEntityLeaf, "chain_rejected"},
-		{"trust chain fetch fails", func(_ *testing.T, fh *testutil.FakeHorizon) { fh.TCStatusCode = http.StatusInternalServerError }, "chain_fetch_failed"},
-		{"submission answered 5xx", func(_ *testing.T, fh *testutil.FakeHorizon) { fh.SubmitStatusCode = http.StatusServiceUnavailable }, "submit_outcome_unknown"},
+		{"trust chain fetch fails", func(_ *testing.T, fh *FakeHorizon) { fh.TCStatusCode = http.StatusInternalServerError }, "chain_fetch_failed"},
+		{"submission answered 5xx", func(_ *testing.T, fh *FakeHorizon) { fh.SubmitStatusCode = http.StatusServiceUnavailable }, "submit_outcome_unknown"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fh := testutil.NewFakeHorizon(t)
+			fh := NewFakeHorizon(t)
 			tc.setup(t, fh)
 			p, clock := breakerPlugin(t, fh)
 
@@ -135,17 +133,17 @@ func TestBreakerStaysClosedWhenHorizonDidNotAct(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
-		setup func(*testutil.FakeHorizon)
+		setup func(*FakeHorizon)
 	}{
 		// Horizon answered and refused: no request was created.
-		{"submission refused 400", func(fh *testutil.FakeHorizon) { fh.SubmitStatusCode = http.StatusBadRequest }},
-		{"submission refused 401", func(fh *testutil.FakeHorizon) { fh.SubmitStatusCode = http.StatusUnauthorized }},
-		{"submission refused 429", func(fh *testutil.FakeHorizon) { fh.SubmitStatusCode = http.StatusTooManyRequests }},
+		{"submission refused 400", func(fh *FakeHorizon) { fh.SubmitStatusCode = http.StatusBadRequest }},
+		{"submission refused 401", func(fh *FakeHorizon) { fh.SubmitStatusCode = http.StatusUnauthorized }},
+		{"submission refused 429", func(fh *FakeHorizon) { fh.SubmitStatusCode = http.StatusTooManyRequests }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fh := testutil.NewFakeHorizon(t)
+			fh := NewFakeHorizon(t)
 			tc.setup(fh)
 			p, clock := breakerPlugin(t, fh)
 
@@ -188,7 +186,7 @@ password_auth {
 
 func TestBreakerClosesOnSuccess(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.SubmitPending = true
 	p, clock := breakerPlugin(t, fh)
 
@@ -211,7 +209,7 @@ func TestBreakerClosesOnSuccess(t *testing.T) {
 
 func TestBreakerResetsOnConfigure(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.SubmitPending = true
 	p, _ := breakerPlugin(t, fh)
 

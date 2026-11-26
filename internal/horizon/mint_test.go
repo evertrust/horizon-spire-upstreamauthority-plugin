@@ -31,8 +31,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/testutil"
 )
 
 // fakeMintStream implements the gRPC server stream interface used by the
@@ -88,9 +86,9 @@ func mintCSR(t *testing.T, trustDomain string) []byte {
 
 // configurePluginWithFakeHorizon spins up FakeHorizon and configures a plugin
 // pointed at it via password_auth. Returns the plugin and the stub.
-func configurePluginWithFakeHorizon(t *testing.T, hclExtra string) (*Plugin, *testutil.FakeHorizon) {
+func configurePluginWithFakeHorizon(t *testing.T, hclExtra string) (*Plugin, *FakeHorizon) {
 	t.Helper()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	noFiles := func(string) ([]byte, error) { return nil, errors.New("no file") }
 	p := configurePluginAgainst(t, fh, noFiles, `
 password_auth {
@@ -104,7 +102,7 @@ password_auth {
 // configurePluginAgainst configures a plugin pointed at fh with hclBody
 // (authentication block plus any extra settings), reading files through
 // readFile.
-func configurePluginAgainst(t *testing.T, fh *testutil.FakeHorizon, readFile readFileFunc, hclBody string) *Plugin {
+func configurePluginAgainst(t *testing.T, fh *FakeHorizon, readFile readFileFunc, hclBody string) *Plugin {
 	t.Helper()
 
 	p := New()
@@ -314,7 +312,7 @@ func TestMintRejectsEndEntityCertificate(t *testing.T) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, fh.Intermediate, csr.PublicKey, fh.IntKey)
 	require.NoError(t, err)
-	fh.LeafOverride = testutil.EncodePEM(der)
+	fh.LeafOverride = EncodePEM(der)
 
 	err = p.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: csrDER}, newFakeStream(context.Background()))
 	require.Equal(t, codes.Internal, status.Code(err))
@@ -348,7 +346,7 @@ func TestMintServiceAccountAuth(t *testing.T) {
 	t.Parallel()
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte("header.first.signature\n"), 0o600))
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	p := configurePluginAgainst(t, fh, os.ReadFile, serviceAccountHCL(tokenPath))
 
 	mintAndDrain(t, p, mintCSR(t, "example.org"))
@@ -381,7 +379,7 @@ func TestMintServiceAccountTokenGoneAfterConfigure(t *testing.T) {
 		}
 		return os.ReadFile(path)
 	}
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	p := configurePluginAgainst(t, fh, countingRead, serviceAccountHCL(tokenPath)+`
 max_retries   = 3
 retry_backoff = "1ms"

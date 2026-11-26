@@ -20,8 +20,6 @@ import (
 
 	horizon "github.com/evertrust/horizon-go/v2"
 	"github.com/stretchr/testify/require"
-
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/testutil"
 )
 
 func TestHTTPStatusErrorWithoutEnvelope(t *testing.T) {
@@ -369,7 +367,7 @@ func TestTrustChainFetchRetriedOn5xx(t *testing.T) {
 // A response complete per the horizon-go models is read through the models.
 func TestSubmitEnrollReadsTypedResponses(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
 
 	res, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
@@ -380,7 +378,7 @@ func TestSubmitEnrollReadsTypedResponses(t *testing.T) {
 	require.Contains(t, res.CertificatePEM, "BEGIN CERTIFICATE")
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the multipart upload must carry the leaf")
 	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
-	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM,
+	require.Equal(t, []string{EncodePEM(fh.Intermediate.Raw), EncodePEM(fh.Root.Raw)}, res.ChainPEM,
 		"the chain holds the issuers only, leaf to root")
 }
 
@@ -391,32 +389,32 @@ func TestSubmitEnrollFallsBackWhenModelRejectsResponse(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
-		setup      func(*testutil.FakeHorizon)
+		setup      func(*FakeHorizon)
 		wantStatus string
 		wantChain  bool
 	}{
 		{
 			name:       "only the fields the plugin reads",
-			setup:      func(fh *testutil.FakeHorizon) { fh.MinimalResponses = true },
+			setup:      func(fh *FakeHorizon) { fh.MinimalResponses = true },
 			wantStatus: "approved",
 			wantChain:  true,
 		},
 		{
 			name:       "a field the model requires is missing",
-			setup:      func(fh *testutil.FakeHorizon) { fh.OmitSubmitField = "registrationDate" },
+			setup:      func(fh *FakeHorizon) { fh.OmitSubmitField = "registrationDate" },
 			wantStatus: "approved",
 			wantChain:  true,
 		},
 		{
 			name:       "a status the model does not know",
-			setup:      func(fh *testutil.FakeHorizon) { fh.SubmitStatus = "issued" },
+			setup:      func(fh *FakeHorizon) { fh.SubmitStatus = "issued" },
 			wantStatus: "issued",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fh := testutil.NewFakeHorizon(t)
+			fh := NewFakeHorizon(t)
 			tc.setup(fh)
 			c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
 
@@ -437,7 +435,7 @@ func TestSubmitEnrollFallsBackWhenModelRejectsResponse(t *testing.T) {
 // asynchronous).
 func TestSubmitEnrollRequestBody(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
 	req := testEnrollRequest(t)
 	req.Subject = []SubjectElement{{Element: "cn.1", Value: "spire-intermediate"}, {Element: "ou.1", Value: ""}}
@@ -475,7 +473,7 @@ func TestSubmitEnrollRequestBody(t *testing.T) {
 // name the route, or every new leaf would open a new metric series.
 func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.TCPostStatusCode = http.StatusNotFound
 	m, err := newMetricsServer("", nil)
 	require.NoError(t, err)
@@ -485,7 +483,7 @@ func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, res.CertificatePEM, fh.LastTCLeaf, "the GET path must carry the leaf")
 	require.Equal(t, "iltr", fh.LastTCOrder, "the default order would put the leaf in the chain")
-	require.Equal(t, []string{testutil.EncodePEM(fh.Intermediate.Raw), testutil.EncodePEM(fh.Root.Raw)}, res.ChainPEM)
+	require.Equal(t, []string{EncodePEM(fh.Intermediate.Raw), EncodePEM(fh.Root.Raw)}, res.ChainPEM)
 
 	require.InDelta(t, 1, requestCount(t, m, routeRequestSubmit, "2xx"), 0)
 	require.InDelta(t, 1, requestCount(t, m, routeTrustChain, "4xx"), 0)
@@ -495,7 +493,7 @@ func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 
 func TestTrustChainFallbackErrorOmitsThePEM(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.TCStatusCode = http.StatusNotFound
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
 
@@ -508,7 +506,7 @@ func TestTrustChainFallbackErrorOmitsThePEM(t *testing.T) {
 // of the body nor horizon-go's own rendering of it.
 func TestSubmitEnrollErrorKeepsOnlyEnvelopeFields(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.SubmitStatusCode = http.StatusBadRequest
 	fh.SubmitErrorBody = []byte(`{"error":"REQ-002","detail":"bad\nvalue","status":400,"debug":"raw-body-marker"}`)
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
@@ -552,7 +550,7 @@ func TestCappedBodyLimit(t *testing.T) {
 
 func TestRequestsCarryCorrelationIDAndUserAgent(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, nil)
 
 	_, err := c.SubmitEnroll(withRequestID(context.Background(), "rid-1"), testEnrollRequest(t))
@@ -568,7 +566,7 @@ func TestRequestsCarryCorrelationIDAndUserAgent(t *testing.T) {
 
 func TestEndpointTrailingSlashIsTrimmed(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	c := newTestClient(t, &http.Client{}, fh.URL()+"/", nil, nil)
 
 	_, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
