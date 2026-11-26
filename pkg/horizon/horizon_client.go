@@ -287,7 +287,9 @@ func newHorizonAPIClientWithObservability(cfg *horizon.Configuration, serviceAcc
 // waiting for the response, an unreadable response, a failed trust-chain
 // fetch) returns an error without the certificate, and SPIRE's next mint
 // attempt submits a new request. The plugin never resubmits a CSR itself, but
-// each failed SPIRE attempt can still leave one issued certificate in Horizon.
+// each failed SPIRE attempt can still leave one issued certificate in Horizon;
+// the errors that mean so (chainFetchError, unreadableResponseError,
+// requestSentError) open the mint breaker, which bounds those attempts.
 // For the same reason a response the horizon-go model rejects is read
 // leniently rather than failed: see enrollResult.
 func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
@@ -306,13 +308,13 @@ func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) 
 
 	result, err := enrollResult(typed, undecoded)
 	if err != nil {
-		return nil, err
+		return nil, &unreadableResponseError{err: err}
 	}
 
 	if result.Status == "approved" || result.Status == "completed" {
 		chain, lenient, err := c.fetchChain(ctx, result.CertificatePEM)
 		if err != nil {
-			return nil, fmt.Errorf("fetch trust chain: %w", err)
+			return nil, &chainFetchError{err: err}
 		}
 		result.ChainPEM = chain
 		result.Lenient = result.Lenient || lenient
@@ -461,6 +463,7 @@ func (c *horizonAPIClient) call(ctx context.Context, method, route string, op op
 		// could not be read. Transport errors keep their type so the retry
 		// policy can classify them.
 		c.observeRequest(route, "error")
+		err = withRouteNotURL(err, route)
 		if resp != nil {
 			return nil, fmt.Errorf("read response body: %w", err)
 		}
@@ -476,6 +479,22 @@ func (c *horizonAPIClient) call(ctx context.Context, method, route string, op op
 		return nil, fmt.Errorf("horizon %s %s: %w", method, route, err)
 	}
 	return apiErr.Body(), nil
+}
+
+// withRouteNotURL replaces the request URL that net/http puts in a
+// transport error (*url.Error) with the route template. The concrete URL can
+// carry a certificate (the trust-chain GET fallback puts the leaf PEM in the
+// path), and the route is enough to tell which call failed. The wrapped error
+// is kept, so the retry policy still classifies timeouts and TLS failures.
+func withRouteNotURL(err error, route string) error {
+	if top, ok := err.(*url.Error); ok {
+		return &url.Error{Op: top.Op, URL: route, Err: top.Err}
+	}
+	var nested *url.Error
+	if errors.As(err, &nested) {
+		nested.URL = route
+	}
+	return err
 }
 
 // observeRequest is a nil-safe metrics increment helper.

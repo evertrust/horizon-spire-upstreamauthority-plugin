@@ -33,6 +33,7 @@ type Plugin struct {
 	config  *Config
 	primary Client
 	metrics *metricsServer
+	breaker *mintBreaker
 
 	hooks struct {
 		getEnv           func(string) string
@@ -48,7 +49,7 @@ var _ pluginsdk.NeedsLogger = (*Plugin)(nil)
 // New returns a Plugin with default hooks wired to the real OS and
 // horizon-go/v2 client factory. Tests substitute the hooks directly.
 func New() *Plugin {
-	p := &Plugin{}
+	p := &Plugin{breaker: newMintBreaker(time.Now)}
 	p.hooks.getEnv = os.Getenv
 	p.hooks.readFile = os.ReadFile
 	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
@@ -81,28 +82,35 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	p.emitWarnings(diags)
 
-	// Stop the previous metrics listener before binding the new one. This
-	// avoids EADDRINUSE when the operator reconfigures with the same
-	// metrics_addr (the common case when only credentials change).
-	p.mtx.Lock()
-	previousMetrics := p.metrics
-	p.mtx.Unlock()
-	shutdownAll(previousMetrics)
-
-	metrics, err := newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
-	}
-
+	// Everything that can fail is built before the running state is touched,
+	// so a failed reconfigure leaves the plugin exactly as it was: same
+	// configuration, same Horizon client, same metrics listener.
 	primaryHC, serviceAccount, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
-		shutdownAll(metrics)
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
+
+	// The metrics server is kept when metrics_addr does not change (the
+	// common reconfigure, rotating credentials): no rebind, and the series
+	// carry on. Otherwise a new one is started now and the old one is shut
+	// down only after the swap.
+	p.mtx.RLock()
+	previousMetrics := p.metrics
+	p.mtx.RUnlock()
+	metrics := previousMetrics
+	if previousMetrics == nil || previousMetrics.configuredAddr != cfg.MetricsAddr {
+		metrics, err = newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
+		}
+	}
+
 	retry := defaultRetryPolicy(cfg)
 	primaryClient, err := p.hooks.newHorizonClient(primaryHC, serviceAccount, retry, metrics)
 	if err != nil {
-		shutdownAll(metrics)
+		if metrics != previousMetrics {
+			shutdownAll(metrics)
+		}
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
 	}
 
@@ -111,6 +119,12 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	p.primary = primaryClient
 	p.metrics = metrics
 	p.mtx.Unlock()
+	if metrics != previousMetrics {
+		shutdownAll(previousMetrics)
+	}
+	// A reconfigure is the operator acting on the problem: let the next mint
+	// reach Horizon without waiting.
+	p.breaker.reset()
 
 	if l := p.snapshotLogger(); l != nil {
 		l.Info(
@@ -165,46 +179,97 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	startedAt := time.Now()
 	logger := p.snapshotLogger().Named("MintX509CA").With("request_id", requestID)
 
+	// The mint is recorded once: on return for a failure, and as soon as the
+	// response is sent for a success, since the stream then stays open for
+	// a whole CA rotation and that wait is not part of the mint.
 	var outcome string
-	defer func() {
-		metrics.observeMint(outcome, time.Since(startedAt))
-	}()
-
-	csr, err := x509.ParseCertificateRequest(req.GetCsr())
-	if err != nil {
-		outcome = "csr_invalid"
-		return status.Errorf(codes.InvalidArgument, "parse CSR: %v", err)
+	recorded := false
+	record := func() {
+		if !recorded {
+			recorded = true
+			metrics.observeMint(outcome, time.Since(startedAt))
+		}
 	}
-	trustDomain, err := validateCSR(csr, cfg.AllowedTrustDomains)
+	defer record()
+
+	csr, trustDomain, outcome, err := checkMintCSR(req.GetCsr(), cfg.AllowedTrustDomains)
+	if err != nil {
+		return err
+	}
+	logger = logger.With("trust_domain", trustDomain)
+
+	if ok, retryAt, cause := p.breaker.admit(); !ok {
+		outcome = "circuit_open"
+		return status.Errorf(codes.Unavailable,
+			"not submitting to Horizon before %s: the last mint failed after Horizon acted on its request (%s); fix the cause, then restart SPIRE Server or reconfigure the plugin to try again now",
+			retryAt.UTC().Format(time.RFC3339), cause)
+	}
+
+	ctx := withRequestID(stream.Context(), requestID)
+	result, outcome, err := enrollWithHorizon(ctx, primary, cfg, csr, req.GetCsr(), version, logger)
+	if err != nil {
+		p.recordMintFailure(outcome, "", logger)
+		return err
+	}
+
+	resp, outcome, err := mintResponse(result, csr, logger)
+	if err != nil {
+		p.recordMintFailure(outcome, result.CertificateID, logger)
+		return err
+	}
+	p.breaker.succeeded()
+
+	if err := stream.Send(resp); err != nil {
+		outcome = "stream_send_failed"
+		return status.Errorf(codes.Internal, "stream send: %v", err)
+	}
+	outcome = "success"
+	record()
+
+	// Hold the stream open until SPIRE cancels. SPIRE expects the
+	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
+	// since Horizon does not push events, we wait until the request context
+	// is cancelled and return without sending further messages.
+	<-ctx.Done()
+	return nil
+}
+
+// checkMintCSR is mint step 1: parse the CSR SPIRE sent and check its
+// signature and the trust-domain allowlist. On failure it returns the metrics
+// outcome and the gRPC status to send back.
+func checkMintCSR(der []byte, allowedTrustDomains []string) (*x509.CertificateRequest, string, string, error) {
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, "", "csr_invalid", status.Errorf(codes.InvalidArgument, "parse CSR: %v", err)
+	}
+	trustDomain, err := validateCSR(csr, allowedTrustDomains)
 	if err != nil {
 		// Allowlist failure surfaces as PermissionDenied; signature failures
 		// and other validation issues surface as InvalidArgument.
 		if errors.Is(err, errTrustDomainNotAllowed) {
-			outcome = "trust_domain_denied"
-			return status.Errorf(codes.PermissionDenied, "%v", err)
+			return nil, "", "trust_domain_denied", status.Errorf(codes.PermissionDenied, "%v", err)
 		}
-		outcome = "csr_invalid"
-		return status.Errorf(codes.InvalidArgument, "%v", err)
+		return nil, "", "csr_invalid", status.Errorf(codes.InvalidArgument, "%v", err)
 	}
-	logger = logger.With("trust_domain", trustDomain)
+	return csr, trustDomain, "", nil
+}
 
-	csrPEM := pemFromCSRBytes(req.GetCsr())
-	enroll, err := buildEnrollRequest(cfg, csr, csrPEM, version)
+// enrollWithHorizon is mint steps 2 and 3: build the WebRA enroll request,
+// submit it, and accept only an approved or completed request. On failure it
+// returns the metrics outcome and the gRPC status to send back.
+func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x509.CertificateRequest, csrDER []byte, version string, logger hclog.Logger) (*EnrollResult, string, error) {
+	enroll, err := buildEnrollRequest(cfg, csr, pemFromCSRBytes(csrDER), version)
 	if err != nil {
-		outcome = "enroll_build_failed"
-		return status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
+		return nil, "enroll_build_failed", status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
 	}
-
-	ctx := withRequestID(stream.Context(), requestID)
 
 	result, err := primary.SubmitEnroll(ctx, enroll)
 	if err != nil {
-		outcome = "horizon_error"
 		logger.Error("Horizon enroll submit failed", "error", err)
 		// SubmitEnroll already prefixes its error with "submit enroll:";
 		// re-wrapping here would produce "submit enroll: submit enroll: ..."
 		// in SPIRE Server logs.
-		return status.Errorf(codes.Internal, "%v", err)
+		return nil, submitFailureOutcome(err), status.Errorf(codes.Internal, "%v", err)
 	}
 	if result.Lenient {
 		logger.Warn("Horizon response did not match the horizon-go model; read only the fields the plugin needs",
@@ -213,19 +278,21 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 
 	switch result.Status {
 	case "approved", "completed":
-		// proceed
+		return result, "", nil
 	case "pending":
-		outcome = "horizon_pending"
-		return status.Error(codes.FailedPrecondition,
+		return nil, "horizon_pending", status.Error(codes.FailedPrecondition,
 			"Horizon profile returned status=pending; configure the profile to auto-approve SPIRE enrollment requests")
 	case "denied":
-		outcome = "horizon_denied"
-		return status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
+		return nil, "horizon_denied", status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
 	default:
-		outcome = "horizon_error"
-		return status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", result.Status)
+		return nil, "horizon_error", status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", sanitizeField(result.Status))
 	}
+}
 
+// mintResponse is mint step 4: check what Horizon issued and split it into
+// SPIRE's CA chain and upstream root. On failure it returns the metrics
+// outcome and the gRPC status to send back.
+func mintResponse(result *EnrollResult, csr *x509.CertificateRequest, logger hclog.Logger) (*upstreamauthorityv1.MintX509CAResponse, string, error) {
 	leaf, caChain, root, err := parseChain(result.CertificatePEM, result.ChainPEM, csr.PublicKey)
 	if err != nil {
 		// Horizon has issued by now, and the plugin holds no revoke
@@ -233,11 +300,9 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		logger.Error("Horizon issued a certificate SPIRE cannot use; it stays in Horizon",
 			"cert_id", result.CertificateID, "error", err)
 		if isChainRejection(err) {
-			outcome = "chain_rejected"
-			return status.Errorf(codes.Internal, "verify Horizon chain: %v", err)
+			return nil, "chain_rejected", status.Errorf(codes.Internal, "verify Horizon chain: %v", err)
 		}
-		outcome = "chain_decode_failed"
-		return status.Errorf(codes.Internal, "decode chain: %v", err)
+		return nil, "chain_decode_failed", status.Errorf(codes.Internal, "decode chain: %v", err)
 	}
 	logger.Info(
 		"Horizon issued SPIRE intermediate",
@@ -245,24 +310,27 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		"leaf_dn", leaf.Subject.String(),
 		"chain_len", len(caChain),
 	)
-
-	resp := &upstreamauthorityv1.MintX509CAResponse{
+	return &upstreamauthorityv1.MintX509CAResponse{
 		X509CaChain:       toPluginCerts(caChain),
 		UpstreamX509Roots: toPluginCerts([]*x509.Certificate{root}),
-	}
+	}, "", nil
+}
 
-	if err := stream.Send(resp); err != nil {
-		outcome = "stream_send_failed"
-		return status.Errorf(codes.Internal, "stream send: %v", err)
+// recordMintFailure opens the mint breaker when Horizon acted on the request
+// that failed, so SPIRE's 10-second retries stop creating certificates or
+// requests in Horizon.
+func (p *Plugin) recordMintFailure(outcome, certID string, logger hclog.Logger) {
+	if !breakerOutcomes[outcome] {
+		return
 	}
-	outcome = "success"
-
-	// Hold the stream open until SPIRE cancels. SPIRE expects the
-	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
-	// since Horizon does not push events, we wait until the request context
-	// is cancelled and return without sending further messages.
-	<-ctx.Done()
-	return nil
+	cause := outcome
+	if certID != "" {
+		cause += ", certificate " + certID
+	}
+	p.breaker.failedAfterHorizonActed(cause)
+	_, retryAt, _ := p.breaker.admit()
+	logger.Error("Mint failed after Horizon acted on the request; not submitting again until the wait is over",
+		"outcome", outcome, "cert_id", certID, "retry_at", retryAt.UTC().Format(time.RFC3339))
 }
 
 func (p *Plugin) snapshotState() (*Config, Client, string, *metricsServer) {

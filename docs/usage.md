@@ -10,6 +10,8 @@ Configuration in this document therefore controls how the intermediate CA is obt
 
 ## Top-level fields
 
+`plugin_data` is checked strictly at Configure and Validate: a setting not listed in this document, a setting given twice, or a setting with the wrong shape (a block where a single value is expected, for example) is a fatal error, so a misspelt optional setting cannot be silently ignored.
+
 | Field                       | Type     | Required | Description                                                                                                                          |
 | --------------------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `endpoint`                  | string   | yes      | Horizon endpoint, must use `https://` unless `allow_insecure_endpoint = true`. URL must include a host and must not embed userinfo.  |
@@ -167,8 +169,8 @@ When `metrics_addr` is set, the plugin exposes the following Prometheus series a
 
 | Metric                                            | Type      | Labels             | Meaning                                                                       |
 | ------------------------------------------------- | --------- | ------------------ | ----------------------------------------------------------------------------- |
-| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `horizon_error`, `horizon_pending`, `horizon_denied`, `enroll_build_failed`, `chain_decode_failed`, `chain_rejected`, `stream_send_failed`). `chain_rejected` means Horizon issued a certificate the plugin's checks refused; see [troubleshooting](troubleshooting.md). |
-| `horizon_spire_mint_duration_seconds`             | histogram | -                  | End-to-end MintX509CA duration. Buckets sized to typical Horizon latency.     |
+| `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `enroll_build_failed`, `horizon_error`, `horizon_pending`, `horizon_denied`, `submit_outcome_unknown`, `horizon_response_unreadable`, `chain_fetch_failed`, `chain_decode_failed`, `chain_rejected`, `stream_send_failed`, `circuit_open`). `chain_rejected` means Horizon issued a certificate the plugin's checks refused; `circuit_open` means the plugin did not submit because an earlier mint failed after Horizon acted. See [troubleshooting](troubleshooting.md). |
+| `horizon_spire_mint_duration_seconds`             | histogram | -                  | MintX509CA duration, from SPIRE's request to the response sent back, excluding the time SPIRE then keeps the stream open. Buckets sized to typical Horizon latency. A mint is counted in `horizon_spire_mint_total` at the same moment. |
 | `horizon_spire_horizon_request_total`             | counter   | `path`, `status`   | Outbound HTTP requests issued to Horizon. `path` is the route template (`/api/v1/requests/submit`, `/api/v1/rfc5280/tc`, `/api/v1/rfc5280/tc/{pem}`), never the concrete path. `status` is bucketed (`2xx`/`3xx`/`4xx`/`5xx`/`error`/`oversize`). |
 
 Bind `metrics_addr` to a loopback interface (`127.0.0.1:9090` or `[::1]:9090`) unless the host network is trusted: the metrics expose certificate issuance cadence and could fingerprint a deployment.
