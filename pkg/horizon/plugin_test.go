@@ -96,7 +96,9 @@ func TestConfigureRejectsInvalidConfig(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, st.Code())
 }
 
-func TestConfigureSwapsClientsAtomically(t *testing.T) {
+// A reconfigure replaces the Horizon client. Atomicity is covered in
+// configure_atomic_test.go.
+func TestReconfigureReplacesThePrimaryClient(t *testing.T) {
 	t.Parallel()
 
 	files := map[string][]byte{}
