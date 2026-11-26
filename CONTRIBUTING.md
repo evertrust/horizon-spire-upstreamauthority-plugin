@@ -44,7 +44,7 @@ Useful tasks (`mise tasks` lists them all):
 ## Pull request workflow
 
 1. Fork the repository and create a topic branch from `main`.
-2. Add tests for any behaviour change. The plugin targets at least 80% line coverage on `pkg/horizon/...` with the race detector enabled.
+2. Add tests for any behaviour change. The plugin targets at least 80% line coverage on `internal/horizon/...` with the race detector enabled.
 3. Run `mise run check` locally and ensure it is green.
 4. Open a pull request describing the change, the motivation, and any operator-visible impact.
 5. PRs are reviewed by Evertrust engineering. Expect at least one review round before merge.

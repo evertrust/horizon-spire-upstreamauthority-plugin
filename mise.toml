@@ -13,7 +13,7 @@
 # The toolchain builds, tests and releases use. go.mod's directive is the
 # minimum the code needs; this pin is the patch release that ships. 1.27.4
 # carries the net/http fix for GO-2026-6859, which govulncheck reports as
-# reachable from pkg/horizon on 1.27.3 (1.27.3 itself fixed GO-2026-6809 in
+# reachable from internal/horizon on 1.27.3 (1.27.3 itself fixed GO-2026-6809 in
 # crypto/x509).
 go = "1.27.4"
 # golangci-lint and gosec type-check the code with their own copy of
@@ -103,7 +103,7 @@ run = [
 description = "Run each fuzz target for FUZZTIME (default 30s), stop at the first failure"
 run = '''
 for t in FuzzParseDNTemplate FuzzSplitDNFields FuzzDecodeOne FuzzParseChain; do
-  FUZZTIME="${FUZZTIME:-30s}" scripts/fuzz.sh ./pkg/horizon/ "$t" || exit 1
+  FUZZTIME="${FUZZTIME:-30s}" scripts/fuzz.sh ./internal/horizon/ "$t" || exit 1
 done
 '''
 
