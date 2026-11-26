@@ -169,10 +169,18 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	startedAt := time.Now()
 	logger := p.snapshotLogger().Named("MintX509CA").With("request_id", requestID)
 
+	// The mint is recorded once: on return for a failure, and as soon as the
+	// response is sent for a success, since the stream then stays open for
+	// a whole CA rotation and that wait is not part of the mint.
 	var outcome string
-	defer func() {
-		metrics.observeMint(outcome, time.Since(startedAt))
-	}()
+	recorded := false
+	record := func() {
+		if !recorded {
+			recorded = true
+			metrics.observeMint(outcome, time.Since(startedAt))
+		}
+	}
+	defer record()
 
 	csr, trustDomain, outcome, err := checkMintCSR(req.GetCsr(), cfg.AllowedTrustDomains)
 	if err != nil {
@@ -206,6 +214,7 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 		return status.Errorf(codes.Internal, "stream send: %v", err)
 	}
 	outcome = "success"
+	record()
 
 	// Hold the stream open until SPIRE cancels. SPIRE expects the
 	// MintX509CAAndSubscribe stream to remain open for trust bundle updates;
