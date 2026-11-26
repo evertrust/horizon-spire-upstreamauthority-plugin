@@ -7,26 +7,43 @@ This guide covers installing the Horizon SPIRE UpstreamAuthority plugin alongsid
 - SPIRE Server `>= 1.10.0` already deployed.
 - A reachable Horizon endpoint (`>= 2.7.0`) with at least one WebRA profile configured to issue intermediate CAs and a Horizon identity (local account, mTLS certificate, or service account on Horizon `>= 2.10.0`) authorised to submit enroll requests against that profile.
 - Either:
-  - A pre-built plugin binary from [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases), or
+  - A pre-built plugin binary from [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) (Linux `amd64` or `arm64`), or
   - Go `1.27` or newer on the build host.
 
 ## Option 1: install a release binary
 
-1. Download the archive for your OS and architecture from the releases page. For example, on `linux/amd64`:
+Release archives are built for Linux, `amd64` and `arm64`. On macOS, build from source (Option 2).
+
+1. Download the archive for your architecture and the release's `checksums.txt`. For example, version `<VERSION>` on `linux/amd64`:
 
    ```bash
-   curl -sSL -o plugin.tar.gz \
-     https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases/latest/download/horizon-spire-upstreamauthority-plugin_<VERSION>_linux_amd64.tar.gz
-   tar -xzf plugin.tar.gz
+   BASE=https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases/download/v<VERSION>
+   ARCHIVE=horizon-spire-upstreamauthority-plugin_<VERSION>_linux_amd64.tar.gz
+   curl -sSLO "$BASE/$ARCHIVE"
+   curl -sSLO "$BASE/checksums.txt"
    ```
 
-2. Verify the SHA-256 checksum against the `checksums.txt` artifact published with the release:
+2. Check the archive against `checksums.txt`, which lists every archive and SBOM of the release:
 
    ```bash
-   shasum -a 256 horizon-spire-upstreamauthority-plugin
+   sha256sum --ignore-missing -c checksums.txt
    ```
 
-3. Move the binary to the SPIRE plugin directory and capture its checksum for the SPIRE Server configuration:
+3. Optionally, check that GitHub Actions built the archive from this repository. Each release carries a signed build provenance attestation:
+
+   ```bash
+   gh attestation verify "$ARCHIVE" --repo evertrust/horizon-spire-upstreamauthority-plugin
+   ```
+
+   The release also ships an SPDX SBOM per archive (`<archive>.sbom.json`).
+
+4. Extract the archive:
+
+   ```bash
+   tar -xzf "$ARCHIVE"
+   ```
+
+5. Move the binary to the SPIRE plugin directory and capture its checksum for the SPIRE Server configuration:
 
    ```bash
    sudo install -m 0755 horizon-spire-upstreamauthority-plugin /opt/spire/plugins/bin/

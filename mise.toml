@@ -27,6 +27,8 @@ go = "1.27.4"
 # every run.
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
 goreleaser = "2.19.0"
+# goreleaser calls syft to write the SPDX SBOM of each release archive.
+syft = "1.57.2"
 
 [settings]
 # mise.lock records, per platform, the exact version of every tool above and,
