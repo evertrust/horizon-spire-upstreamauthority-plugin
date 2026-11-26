@@ -1,9 +1,9 @@
 name: E2E
 
-# Triggered manually via the Actions UI. An org-level ruleset may also force
-# this workflow to evaluate on push; the gate job below always completes so
-# GitHub does not emit a "No jobs were run" notification email when
-# HORIZON_LICENSE is not configured.
+# Runs on every push and manually via the Actions UI. The Horizon license
+# comes from Vault, next to the Harbor credentials, so there is no GitHub
+# secret to configure: a missing license fails the Vault step instead of
+# skipping the tests.
 on:
   workflow_dispatch:
   push:
@@ -16,35 +16,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The secrets context is not available in job-level `if` expressions (only
-  # github, needs, vars and inputs are), so gating the e2e job directly on
-  # secrets.HORIZON_LICENSE makes the workflow file invalid and every run
-  # fails with zero jobs. This gate job reads the secret in a step, where
-  # secrets are available, and exposes the verdict as a job output.
-  gate:
-    name: Check HORIZON_LICENSE
-    runs-on: runs-on=${{ github.run_id }}/runner=evertrust
-    outputs:
-      run-e2e: ${{ steps.check.outputs.run-e2e }}
-    steps:
-      - id: check
-        env:
-          HORIZON_LICENSE: ${{ secrets.HORIZON_LICENSE }}
-        run: |
-          if [ -n "$HORIZON_LICENSE" ]; then
-            echo "run-e2e=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run-e2e=false" >> "$GITHUB_OUTPUT"
-            echo "HORIZON_LICENSE is not set; skipping the E2E job."
-          fi
-
   e2e:
     name: E2E (Horizon container)
     # Three containers, one of them a JVM (Horizon), next to a -race test
     # binary: the 8 GB runner, for headroom over the default 4 GB.
     runs-on: runs-on=${{ github.run_id }}/runner=evertrust-large
-    needs: gate
-    if: ${{ needs.gate.outputs.run-e2e == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -60,13 +36,14 @@ jobs:
           echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-7.0.list
           sudo apt-get update
           sudo apt-get install -y mongodb-database-tools
-      - name: Fetch Harbor credentials via Vault
+      - name: Fetch the Horizon license and Harbor credentials via Vault
         uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
         with:
           url: ${{ vars.VAULT_ADDR }}
           method: ${{ vars.VAULT_AUTH_METHOD }}
           path: ${{ vars.VAULT_AUTH_PATH }}
           secrets: |
+            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin license | HORIZON_LICENSE ;
             ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry registry | REGISTRY_HOST ;
             ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry project | REGISTRY_URL ;
             ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/registry username | REGISTRY_USERNAME ;
@@ -81,7 +58,6 @@ jobs:
 
       - name: Run E2E
         env:
-          HORIZON_LICENSE: ${{ secrets.HORIZON_LICENSE }}
           HRZ_VERSION: 2.8.0
           MONGO_VERSION: "7.0"
         run: mise run e2e
