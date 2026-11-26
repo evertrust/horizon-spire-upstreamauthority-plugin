@@ -10,6 +10,8 @@ Configuration in this document therefore controls how the intermediate CA is obt
 
 ## Top-level fields
 
+`plugin_data` is checked strictly at Configure and Validate: a setting not listed in this document, a setting given twice, or a setting with the wrong shape (a block where a single value is expected, for example) is a fatal error, so a misspelt optional setting cannot be silently ignored.
+
 | Field                       | Type     | Required | Description                                                                                                                          |
 | --------------------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `endpoint`                  | string   | yes      | Horizon endpoint, must use `https://` unless `allow_insecure_endpoint = true`. URL must include a host and must not embed userinfo.  |
