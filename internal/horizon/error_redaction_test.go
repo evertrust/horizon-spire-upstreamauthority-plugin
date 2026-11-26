@@ -12,8 +12,6 @@ import (
 
 	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	"github.com/stretchr/testify/require"
-
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/testutil"
 )
 
 // Error text reaches SPIRE Server's logs, Validate notes and gRPC status
@@ -62,7 +60,7 @@ func (f failingGets) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestAFallbackTransportErrorDoesNotCarryTheCertificate(t *testing.T) {
 	t.Parallel()
-	fh := testutil.NewFakeHorizon(t)
+	fh := NewFakeHorizon(t)
 	fh.TCPostStatusCode = http.StatusNotFound // force the GET fallback
 	c := newTestClient(t, &http.Client{Transport: failingGets{next: http.DefaultTransport}}, fh.URL(), nil, nil)
 

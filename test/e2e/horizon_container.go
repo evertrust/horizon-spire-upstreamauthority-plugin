@@ -8,7 +8,7 @@
 // suite is gated by the e2e build tag and the HORIZON_LICENSE environment
 // variable (the Horizon image refuses to start without a license). Run with
 //
-//	make e2e
+//	mise run e2e
 //
 // or
 //

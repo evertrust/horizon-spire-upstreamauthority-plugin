@@ -10,7 +10,7 @@ import (
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
 	"github.com/spiffe/spire/pkg/common/catalog"
 
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/pkg/horizon"
+	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/horizon"
 )
 
 // builtIn wraps the plugin in SPIRE's catalog.BuiltIn shape so plugintest can

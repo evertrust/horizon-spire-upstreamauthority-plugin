@@ -26,7 +26,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/pkg/horizon"
+	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/horizon"
 )
 
 // fakeMintStream captures plugin responses without a live SPIRE host.

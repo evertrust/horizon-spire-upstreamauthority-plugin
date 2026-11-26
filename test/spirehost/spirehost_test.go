@@ -27,7 +27,7 @@ import (
 	"github.com/spiffe/spire/test/plugintest"
 	"github.com/stretchr/testify/require"
 
-	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/pkg/horizon"
+	"github.com/evertrust/horizon-spire-upstreamauthority-plugin/internal/horizon"
 )
 
 // TestPluginLoadsUnderSPIREHost asserts the plugin satisfies SPIRE's catalog
