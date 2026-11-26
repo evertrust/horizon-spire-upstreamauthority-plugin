@@ -463,6 +463,7 @@ func (c *horizonAPIClient) call(ctx context.Context, method, route string, op op
 		// could not be read. Transport errors keep their type so the retry
 		// policy can classify them.
 		c.observeRequest(route, "error")
+		err = withRouteNotURL(err, route)
 		if resp != nil {
 			return nil, fmt.Errorf("read response body: %w", err)
 		}
@@ -478,6 +479,22 @@ func (c *horizonAPIClient) call(ctx context.Context, method, route string, op op
 		return nil, fmt.Errorf("horizon %s %s: %w", method, route, err)
 	}
 	return apiErr.Body(), nil
+}
+
+// withRouteNotURL replaces the request URL that net/http puts in a
+// transport error (*url.Error) with the route template. The concrete URL can
+// carry a certificate (the trust-chain GET fallback puts the leaf PEM in the
+// path), and the route is enough to tell which call failed. The wrapped error
+// is kept, so the retry policy still classifies timeouts and TLS failures.
+func withRouteNotURL(err error, route string) error {
+	if top, ok := err.(*url.Error); ok {
+		return &url.Error{Op: top.Op, URL: route, Err: top.Err}
+	}
+	var nested *url.Error
+	if errors.As(err, &nested) {
+		nested.URL = route
+	}
+	return err
 }
 
 // observeRequest is a nil-safe metrics increment helper.

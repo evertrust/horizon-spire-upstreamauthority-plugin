@@ -314,7 +314,9 @@ func checkEndpoint(cfg *Config, diags *diagnostics) {
 		u, err := url.Parse(cfg.Endpoint)
 		switch {
 		case err != nil:
-			diags.fatal("endpoint is not a valid URL: %v", err)
+			// url.Parse quotes the whole URL in its error, userinfo
+			// included, so the error is not echoed.
+			diags.fatal("endpoint is not a valid URL")
 		case u.Host == "":
 			diags.fatal("endpoint must include a host")
 		case u.User != nil:
@@ -462,7 +464,9 @@ func checkProxyURL(proxyURL string, diags *diagnostics) {
 	u, err := url.Parse(proxyURL)
 	switch {
 	case err != nil:
-		diags.fatal("proxy_url is not a valid URL: %v", err)
+		// url.Parse quotes the whole URL in its error, userinfo included,
+		// so the error is not echoed.
+		diags.fatal("proxy_url is not a valid URL")
 	case u.Scheme != "http" && u.Scheme != "https":
 		diags.fatal("proxy_url must use http or https scheme (got %q)", u.Scheme)
 	case u.Host == "":
