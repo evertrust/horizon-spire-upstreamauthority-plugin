@@ -12,8 +12,8 @@ github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSs
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/evertrust/horizon-go/v2 v2.11.3 h1:4sYGMERS0s1Le63g/yhtzQ/k8cU8ByJc0AGfzRdD8lc=
-github.com/evertrust/horizon-go/v2 v2.11.3/go.mod h1:aja5H+GKD47IW+1FoEY9fO9Qc+2H0tmNBxENj4UfbFQ=
+github.com/evertrust/horizon-go/v2 v2.11.4 h1:G8QnQ5iD9G3GJPH0borE3Zei8mQgS+95q3Tj0ev3GOo=
+github.com/evertrust/horizon-go/v2 v2.11.4/go.mod h1:aja5H+GKD47IW+1FoEY9fO9Qc+2H0tmNBxENj4UfbFQ=
 github.com/fatih/color v1.13.0/go.mod h1:kLAiJbzzSOZDVNGyDpeOxJ47H46qBXwg5ILebYFFOfk=
 github.com/fatih/color v1.19.0 h1:Zp3PiM21/9Ld6FzSKyL5c/BULoe/ONr9KlbYVOfG8+w=
 github.com/fatih/color v1.19.0/go.mod h1:zNk67I0ZUT1bEGsSGyCZYZNrHuTkJJB+r6Q9VuMi0LE=
