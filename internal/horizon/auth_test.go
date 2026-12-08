@@ -102,7 +102,9 @@ func TestBuildPrimaryAuth(t *testing.T) {
 		require.Equal(t, 45*time.Second, hcfg.HTTPClient.Timeout, "Config.Timeout must propagate to http.Client.Timeout")
 		tlsCfg := hcfg.GetTlsConfig()
 		require.Equal(t, uint16(tls.VersionTLS12), tlsCfg.MinVersion)
-		require.Equal(t, "horizon.example.com", tlsCfg.ServerName)
+		// No pinned ServerName: net/http sets it per handshake, which an
+		// https proxy needs (auth_proxy_test.go).
+		require.Empty(t, tlsCfg.ServerName)
 	})
 
 	t.Run("mTLS primary, no revocation", func(t *testing.T) {

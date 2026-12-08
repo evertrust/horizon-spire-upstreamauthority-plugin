@@ -5,6 +5,7 @@ package horizon
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"math/rand/v2"
 	"net"
@@ -72,9 +73,9 @@ func (e *requestSentError) Error() string {
 func (e *requestSentError) Unwrap() error { return e.err }
 
 // shouldRetry classifies an error as transient (retryable) or terminal.
-// A requestSentError is terminal. Otherwise network-level errors and HTTP
-// 5xx (plus 408 Request Timeout and 429 Too Many Requests) are retryable;
-// everything else is terminal.
+// A requestSentError is terminal, and so is a TLS failure no retry can fix.
+// Otherwise network-level errors and HTTP 5xx (plus 408 Request Timeout and
+// 429 Too Many Requests) are retryable; everything else is terminal.
 func (p *retryPolicy) shouldRetry(err error) bool {
 	if err == nil {
 		return false
@@ -97,15 +98,37 @@ func (p *retryPolicy) shouldRetry(err error) bool {
 		}
 		return false
 	}
-	// Network and TLS failures bubble up wrapped; most are net.Error or
-	// satisfy net.Error. Treat any net.Error.Timeout() and any net.OpError as
-	// transient.
+	// A TLS failure fails the same way on every attempt, so retrying it only
+	// delays the error. Checked before the net.Error branch: net/http wraps
+	// every failure in a *url.Error, which satisfies net.Error.
+	if isPermanentTLSFailure(err) {
+		return false
+	}
+	// Any other network failure is transient: a timeout, a refused or reset
+	// connection while Horizon restarts, or a host name that does not resolve
+	// yet (a Kubernetes service can be briefly missing from DNS at startup).
 	var nerr net.Error
 	if errors.As(err, &nerr) {
 		return true
 	}
 	var opErr *net.OpError
 	return errors.As(err, &opErr)
+}
+
+// isPermanentTLSFailure reports a TLS handshake that no retry can fix: the
+// Horizon certificate did not verify (unknown authority, host name mismatch,
+// expired), or Horizon answered with a TLS alert, which is how it refuses the
+// client certificate under mTLS ("certificate required" in TLS 1.3,
+// "handshake failure" in TLS 1.2). crypto/tls reports a received alert as a
+// *net.OpError whose Op is "remote error"; the exported tls.AlertError type is
+// used only by QUIC and does not match it.
+func isPermanentTLSFailure(err error) bool {
+	var verr *tls.CertificateVerificationError
+	if errors.As(err, &verr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "remote error"
 }
 
 // maxRetryDelay caps a single backoff delay before jitter. parseConfig
