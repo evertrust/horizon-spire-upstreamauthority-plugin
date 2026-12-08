@@ -475,8 +475,7 @@ func TestTrustChainFallbackLabelsTheRoute(t *testing.T) {
 	t.Parallel()
 	fh := NewFakeHorizon(t)
 	fh.TCPostStatusCode = http.StatusNotFound
-	m, err := newMetricsServer("", nil)
-	require.NoError(t, err)
+	m := newMetrics("")
 	c := newTestClient(t, &http.Client{}, fh.URL(), nil, m)
 
 	res, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
@@ -525,11 +524,10 @@ func TestSubmitEnrollOversizeResponseFails(t *testing.T) {
 		_, _ = w.Write(bytes.Repeat([]byte(" "), maxHorizonResponseBytes+1))
 	}))
 	t.Cleanup(srv.Close)
-	m, err := newMetricsServer("", nil)
-	require.NoError(t, err)
+	m := newMetrics("")
 	c := newTestClient(t, srv.Client(), srv.URL, noSleepRetryPolicy(3), m)
 
-	_, err = c.SubmitEnroll(context.Background(), testEnrollRequest(t))
+	_, err := c.SubmitEnroll(context.Background(), testEnrollRequest(t))
 	require.ErrorContains(t, err, "response exceeds")
 	var sent *requestSentError
 	require.ErrorAs(t, err, &sent, "an oversize answer to a submission is not retried")
