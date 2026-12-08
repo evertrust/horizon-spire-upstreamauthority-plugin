@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -36,15 +37,13 @@ type metricsServer struct {
 	configuredAddr string
 }
 
-// newMetricsServer registers instruments and, when addr is non-empty, starts
-// an HTTP server exposing them at /metrics. The listener is created
-// synchronously so a Configure failure surfaces an addr conflict immediately.
-// The supplied logger receives any non-graceful Serve error after startup so
-// crashes do not vanish silently. A nil logger is replaced with a null one.
-func newMetricsServer(addr string, logger hclog.Logger) (*metricsServer, error) {
-	if logger == nil {
-		logger = hclog.NewNullLogger()
-	}
+// listenFunc binds a listener: net.Listen in production, a seam in tests.
+type listenFunc func(network, address string) (net.Listener, error)
+
+// newMetrics registers the instruments for metrics_addr addr ("" for no
+// listener) without binding anything: Configure binds the listener last, with
+// serve, once nothing else can fail.
+func newMetrics(addr string) *metricsServer {
 	m := &metricsServer{
 		configuredAddr: addr,
 		registry:       prometheus.NewRegistry(),
@@ -71,34 +70,71 @@ func newMetricsServer(addr string, logger hclog.Logger) (*metricsServer, error) 
 		),
 	}
 	m.registry.MustRegister(m.mintTotal, m.mintDuration, m.requestTotal)
+	return m
+}
 
-	if addr == "" {
-		return m, nil
+// serve binds addr synchronously, so a conflict surfaces to the caller, and
+// exposes the registry at /metrics on it. Each call builds a new HTTP server:
+// one that was shut down never serves again, and a reconfigure that has to
+// take a released listener back calls serve a second time on the same
+// metrics server. The supplied logger receives any non-graceful Serve error
+// after startup so crashes do not vanish silently. A nil logger is replaced
+// with a null one.
+func (m *metricsServer) serve(addr string, listen listenFunc, logger hclog.Logger) error {
+	if logger == nil {
+		logger = hclog.NewNullLogger()
 	}
-
-	listener, err := net.Listen("tcp", addr)
+	listener, err := listen("tcp", addr)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}))
-	m.srv = &http.Server{
+	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	m.srv = srv
 	m.listener = listener
 	go func() {
-		err := m.srv.Serve(listener)
+		err := srv.Serve(listener)
 		// Serve always returns a non-nil error; ErrServerClosed is the
 		// expected outcome on shutdown and must not be logged as a failure.
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("metrics listener stopped unexpectedly", "error", err, "addr", addr)
 		}
 	}()
-	return m, nil
+	return nil
+}
+
+// serves reports whether m can stay in place for metrics_addr addr: it was
+// configured with addr and, unless addr is empty, its listener is bound. A
+// listener lost by a failed reconfigure is not kept, so the next reconfigure
+// binds it again.
+func (m *metricsServer) serves(addr string) bool {
+	return m != nil && m.configuredAddr == addr && (addr == "" || m.listener != nil)
+}
+
+// holdsPortOf reports whether m's listener is bound to the port of addr, in
+// which case addr cannot be bound until m lets go of it. Port 0 asks the
+// kernel for a free port and never collides.
+func (m *metricsServer) holdsPortOf(addr string) bool {
+	if m == nil || m.listener == nil {
+		return false
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n == 0 {
+		return false
+	}
+	bound, ok := m.listener.Addr().(*net.TCPAddr)
+	return ok && bound.Port == n
 }
 
 // observeMint records the outcome and duration of a MintX509CAAndSubscribe
@@ -140,6 +176,7 @@ func (m *metricsServer) shutdown(ctx context.Context) error {
 	if cerr := m.listener.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) && err == nil {
 		err = cerr
 	}
+	m.srv, m.listener = nil, nil
 	return err
 }
 
