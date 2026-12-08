@@ -7,6 +7,7 @@ package horizon
 
 import (
 	"context"
+	"net"
 	"os"
 	"sync"
 	"time"
@@ -25,6 +26,10 @@ type Plugin struct {
 	upstreamauthorityv1.UnimplementedUpstreamAuthorityServer
 	configv1.UnimplementedConfigServer
 
+	// configureMtx serialises Configure, which releases and binds again the
+	// metrics listener of the configuration in use.
+	configureMtx sync.Mutex
+
 	mtx     sync.RWMutex
 	logger  hclog.Logger
 	version string
@@ -37,6 +42,7 @@ type Plugin struct {
 		getEnv           func(string) string
 		readFile         readFileFunc
 		newHorizonClient func(cfg *horizon.Configuration, serviceAccount *serviceAccountAuth, retry *retryPolicy, metrics *metricsServer) (Client, error)
+		listen           listenFunc
 	}
 }
 
@@ -51,6 +57,7 @@ func New() *Plugin {
 	p.hooks.getEnv = os.Getenv
 	p.hooks.readFile = os.ReadFile
 	p.hooks.newHorizonClient = newHorizonAPIClientWithObservability
+	p.hooks.listen = net.Listen
 	return p
 }
 
@@ -73,6 +80,9 @@ func (p *Plugin) SetVersion(v string) {
 // Configure parses the HCL configuration, builds the Horizon clients, and
 // swaps them atomically into the running plugin.
 func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*configv1.ConfigureResponse, error) {
+	p.configureMtx.Lock()
+	defer p.configureMtx.Unlock()
+
 	cfg, diags := parseConfig(req.GetHclConfiguration(), p.hooks.getEnv)
 	if cfg == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid plugin_data: %s", firstFatalErrorString(diags))
@@ -82,34 +92,38 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 
 	// Everything that can fail is built before the running state is touched,
 	// so a failed reconfigure leaves the plugin exactly as it was: same
-	// configuration, same Horizon client, same metrics listener.
+	// configuration, same Horizon client, same metrics listener. The one
+	// exception is a new metrics_addr on the port the current listener
+	// holds, which startMetricsListener has to release first and binds again
+	// if the new address cannot be bound.
 	primaryHC, serviceAccount, err := buildPrimaryAuth(cfg, p.hooks.readFile)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "build primary auth: %v", err)
 	}
 
-	// The metrics server is kept when metrics_addr does not change (the
-	// common reconfigure, rotating credentials): no rebind, and the series
-	// carry on. Otherwise a new one is started now and the old one is shut
-	// down only after the swap.
+	// The metrics server is kept when metrics_addr does not change and its
+	// listener is up (the common reconfigure, rotating credentials): no
+	// rebind, and the series carry on. Otherwise a new one is made now and
+	// its listener bound last, once nothing else can fail; the old one is
+	// shut down after the swap.
 	p.mtx.RLock()
 	previousMetrics := p.metrics
 	p.mtx.RUnlock()
 	metrics := previousMetrics
-	if previousMetrics == nil || previousMetrics.configuredAddr != cfg.MetricsAddr {
-		metrics, err = newMetricsServer(cfg.MetricsAddr, p.snapshotLogger())
-		if err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
-		}
+	if !previousMetrics.serves(cfg.MetricsAddr) {
+		metrics = newMetrics(cfg.MetricsAddr)
 	}
 
 	retry := defaultRetryPolicy(cfg)
 	primaryClient, err := p.hooks.newHorizonClient(primaryHC, serviceAccount, retry, metrics)
 	if err != nil {
-		if metrics != previousMetrics {
-			shutdownAll(metrics)
-		}
 		return nil, status.Errorf(codes.Internal, "build primary horizon client: %v", err)
+	}
+
+	if metrics != previousMetrics {
+		if err := p.startMetricsListener(previousMetrics, metrics); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "start metrics listener: %v", err)
+		}
 	}
 
 	p.mtx.Lock()
@@ -134,6 +148,35 @@ func (p *Plugin) Configure(_ context.Context, req *configv1.ConfigureRequest) (*
 	}
 
 	return &configv1.ConfigureResponse{}, nil
+}
+
+// startMetricsListener binds the metrics_addr of next, the metrics server a
+// reconfigure is about to swap in. A new address on the port previous
+// listens on cannot be bound while previous is open: the same socket spelled
+// another way collides everywhere, and on Linux so does another host on that
+// port. previous is then released first and, if the new address still cannot
+// be bound, bound again on the address it had, so the reconfigure fails with
+// the metrics listener still in place.
+func (p *Plugin) startMetricsListener(previous, next *metricsServer) error {
+	addr := next.configuredAddr
+	if addr == "" {
+		return nil
+	}
+	logger := p.snapshotLogger()
+	if !previous.holdsPortOf(addr) {
+		return next.serve(addr, p.hooks.listen, logger)
+	}
+	previousAddr := previous.addr()
+	shutdownAll(previous)
+	err := next.serve(addr, p.hooks.listen, logger)
+	if err == nil {
+		return nil
+	}
+	if rerr := previous.serve(previousAddr, p.hooks.listen, logger); rerr != nil {
+		logger.Error("metrics listener lost: its address could not be bound again; the next reconfigure binds metrics_addr",
+			"addr", previousAddr, "error", rerr)
+	}
+	return err
 }
 
 // Validate parses the HCL configuration without mutating live state and

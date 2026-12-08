@@ -6,6 +6,7 @@ package horizon
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -47,8 +48,8 @@ func TestStatusLabel(t *testing.T) {
 func TestMetricsServerStartsAndExposesSeries(t *testing.T) {
 	t.Parallel()
 
-	m, err := newMetricsServer("127.0.0.1:0", nil)
-	require.NoError(t, err)
+	m := newMetrics("127.0.0.1:0")
+	require.NoError(t, m.serve("127.0.0.1:0", net.Listen, nil))
 	t.Cleanup(func() {
 		shutdownAll(m)
 	})
@@ -84,8 +85,7 @@ func TestMetricsServerNilSafe(t *testing.T) {
 
 func TestMetricsServerEmptyAddrDoesNotListen(t *testing.T) {
 	t.Parallel()
-	m, err := newMetricsServer("", nil)
-	require.NoError(t, err)
+	m := newMetrics("")
 	require.Equal(t, "", m.addr())
 	require.NoError(t, m.shutdown(context.Background()))
 }
