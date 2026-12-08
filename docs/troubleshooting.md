@@ -4,7 +4,7 @@ This page lists the most common operator-facing issues. For configuration field 
 
 ## Diagnose
 
-The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails or Horizon issues a certificate SPIRE cannot use. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
+The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails, when Horizon issues a certificate SPIRE cannot use, when a mint fails after Horizon acted on its request and the plugin stops submitting for a while (item 12), and when the metrics listener stops unexpectedly. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
 
 ## Top issues
 
@@ -53,9 +53,14 @@ The plugin checks what Horizon returns before SPIRE sees it. When a check fails,
 
 `metrics_addr` requires a numeric port. Use `127.0.0.1:9090`, not `localhost:prometheus`. Bind to a loopback interface unless the host network is trusted; the metrics expose certificate issuance cadence and rate.
 
-### 7. `EADDRINUSE` from the metrics listener on Configure
+### 7. `start metrics listener: listen tcp <addr>: bind: address already in use`
 
-The plugin shuts down the previous metrics listener before binding the new one, so a Configure RPC with the same `metrics_addr` should succeed. If the address is held by another process, Configure fails. Either change `metrics_addr` to a free port or stop the conflicting process.
+Configure binds a metrics listener only when `metrics_addr` changes. With the same `metrics_addr`, the running listener and its series are kept, so a reconfigure never collides with the plugin's own port. With a new `metrics_addr`, the plugin binds the new address while the previous listener is still open, and shuts the previous one down once the new configuration is in place. When the bind fails, Configure fails and leaves the plugin as it was: the previous configuration and listener, if any, stay in use.
+
+The address is in use when:
+
+- Another process holds it. Change `metrics_addr` to a free port or stop that process.
+- The new address keeps the plugin's current port on another host, for example `127.0.0.1:9090` to `0.0.0.0:9090`. On Linux the two collide while the previous listener is open. Restart SPIRE Server, which starts the plugin with no listener, or reconfigure twice: first without `metrics_addr`, then with the new address.
 
 ### 8. `cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required`
 

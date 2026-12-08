@@ -90,7 +90,7 @@ sequenceDiagram
 
 ## Quickstart
 
-1. Download the archive for your platform from the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page, or build from source: `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. Copy the binary to the SPIRE plugin directory.
+1. Download the Linux archive for your architecture (`amd64` or `arm64`) from the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page, then check and extract it as [docs/install.md](docs/install.md#option-1-install-a-release-binary) describes. On macOS, or to build it yourself, `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. Copy the binary to the SPIRE plugin directory.
 2. Compute the SHA-256 checksum of the binary and remember it.
 3. Add the following block to `server.conf`:
 
