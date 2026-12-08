@@ -30,8 +30,9 @@ sequenceDiagram
     P->>H: POST /api/v1/requests/submit<br/>(profile, CSR, labels, owner/team)<br/>X-Api-ID / X-Api-Key, mTLS,<br/>or X-API-SVA / X-API-TOKEN
     H->>H: Apply WebRA profile<br/>(approval policy, CA selection, validity)
     H-->>P: Issued intermediate + chain (PEM)
-    P->>H: GET /api/v1/rfc5280/tc<br/>(fetch upstream roots)
+    P->>H: POST /api/v1/rfc5280/tc (multipart)<br/>issuers only (order=iltr), GET fallback
     H-->>P: Trust chain bundle
+    P->>P: Check certificate and chain<br/>(CSR key, CA + keyCertSign,<br/>signatures, self-signed root)
     P-->>SS: X509CA { cert, upstream_chain, roots }
     SS->>SS: Store intermediate key + cert<br/>Trust bundle propagated to agents
 ```
@@ -89,7 +90,7 @@ sequenceDiagram
 
 ## Quickstart
 
-1. Until `v0.1.0` is tagged, build from source: `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. After tagging, signed release binaries will be published on the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page. Copy the binary to the SPIRE plugin directory.
+1. Download the Linux archive for your architecture (`amd64` or `arm64`) from the [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) page, then check and extract it as [docs/install.md](docs/install.md#option-1-install-a-release-binary) describes. On macOS, or to build it yourself, `mise run build` produces the binary at `bin/horizon-spire-upstreamauthority-plugin`. Copy the binary to the SPIRE plugin directory.
 2. Compute the SHA-256 checksum of the binary and remember it.
 3. Add the following block to `server.conf`:
 
@@ -116,15 +117,11 @@ sequenceDiagram
 
 Full configuration reference: [docs/usage.md](docs/usage.md). Detailed install steps: [docs/install.md](docs/install.md).
 
-## Status
-
-`v0.1.0` is in pre-release validation. No tag has been cut yet; build from source while the operator-driven validation against a real Horizon environment completes. See [SECURITY.md](SECURITY.md) for the supported-versions policy.
-
 ## Compatibility matrix
 
 | Plugin version | SPIRE Server  | Horizon       | Go (build) | spire-plugin-sdk |
 | -------------- | ------------- | ------------- | ---------- | ---------------- |
-| `0.1.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.15.x`         |
+| `1.0.x`        | `>= 1.10.0`   | `>= 2.7.0`    | `1.27`     | `1.16.x`         |
 
 `service_account_auth` requires Horizon `>= 2.10.0`; the other authentication modes work from `2.7.0`. The Go version requirement applies only when building from source. Release archives are statically linked Linux binaries for `amd64` and `arm64`, published with a `checksums.txt`, an SPDX SBOM per archive and a build provenance attestation (see [docs/install.md](docs/install.md)). On macOS, build from source.
 
@@ -157,7 +154,7 @@ mise install
 mise run check
 ```
 
-`mise run check` runs the same gate as CI: `go mod tidy -diff`, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. `mise run build` produces the plugin binary in `bin/`.
+`mise run check` runs what CI checks on every pull request: `go mod tidy -diff` in both modules, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. CI also runs the SPIRE plugin-host conformance test, which is `mise run spire-host` locally. `mise run build` produces the plugin binary in `bin/`.
 
 ## License
 

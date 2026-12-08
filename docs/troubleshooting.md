@@ -4,7 +4,7 @@ This page lists the most common operator-facing issues. For configuration field 
 
 ## Diagnose
 
-The plugin emits `INFO` on lifecycle (Configure complete, MintX509CA OK), `WARN` on retries and deprecated config, `ERROR` on parsable failure. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
+The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails, when Horizon issues a certificate SPIRE cannot use, when a mint fails after Horizon acted on its request and the plugin stops submitting for a while (item 12), and when the metrics listener stops unexpectedly. Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
 
 ## Top issues
 
@@ -53,13 +53,18 @@ The plugin checks what Horizon returns before SPIRE sees it. When a check fails,
 
 `metrics_addr` requires a numeric port. Use `127.0.0.1:9090`, not `localhost:prometheus`. Bind to a loopback interface unless the host network is trusted; the metrics expose certificate issuance cadence and rate.
 
-### 7. `EADDRINUSE` from the metrics listener on Configure
+### 7. `start metrics listener: listen tcp <addr>: bind: address already in use`
 
-The plugin shuts down the previous metrics listener before binding the new one, so a Configure RPC with the same `metrics_addr` should succeed. If the address is held by another process, Configure fails. Either change `metrics_addr` to a free port or stop the conflicting process.
+Configure binds a metrics listener only when `metrics_addr` changes. With the same `metrics_addr`, the running listener and its series are kept, so a reconfigure never collides with the plugin's own port. With a new `metrics_addr`, the plugin binds the new address while the previous listener is still open, and shuts the previous one down once the new configuration is in place. When the bind fails, Configure fails and leaves the plugin as it was: the previous configuration and listener, if any, stay in use.
 
-### 8. `client_key is required for mTLS authentication`
+The address is in use when:
 
-Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set. If you supply one via env (`HORIZON_CLIENT_CERT_PATH`) and one via HCL, the plugin still requires both to be non-empty.
+- Another process holds it. Change `metrics_addr` to a free port or stop that process.
+- The new address keeps the plugin's current port on another host, for example `127.0.0.1:9090` to `0.0.0.0:9090`. On Linux the two collide while the previous listener is open. Restart SPIRE Server, which starts the plugin with no listener, or reconfigure twice: first without `metrics_addr`, then with the new address.
+
+### 8. `cert_auth.client_key_path (or HORIZON_CLIENT_KEY_PATH) is required`
+
+Both `client_cert_path` and `client_key_path` are required when `cert_auth` is set, and Configure names the one that is missing (`cert_auth.client_cert_path (or HORIZON_CLIENT_CERT_PATH) is required` for the certificate). Each can come from HCL or, when the HCL field is empty, from its environment variable; one from each is fine, but both must end up non-empty.
 
 ### 9. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
 
@@ -117,4 +122,8 @@ The plugin emits a `WARN` log when `allow_insecure_endpoint = true` regardless o
 
 ## Reporting bugs
 
-Open a GitHub issue with the SPIRE Server version, Horizon version, plugin version, the relevant section of `server.conf` (with secrets redacted), and the `request_id` from a failing `MintX509CA` log line.
+Evertrust customers: contact Evertrust support. Support can take your `server.conf`, logs and Horizon details privately.
+
+Community reports go to [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server, Horizon and plugin versions, the error message, and the `request_id` from a failing `MintX509CA` log line. Do not paste `server.conf` or unredacted logs into a public issue: they name your endpoints and may hold credentials.
+
+Security issues follow [SECURITY.md](../SECURITY.md), never a public issue.

@@ -2,29 +2,25 @@
 
 ## Supported versions
 
-The Horizon SPIRE UpstreamAuthority Plugin follows semantic versioning. Until `v1.0.0`, only the latest minor version receives security fixes.
+The Horizon SPIRE UpstreamAuthority Plugin follows semantic versioning. Security fixes are released for the latest minor version of the current major version.
 
-| Version         | Supported |
-| --------------- | --------- |
-| `0.1.x` (latest)| Yes       |
-| Older `0.x`     | No        |
+| Version | Supported |
+| ------- | --------- |
+| `1.0.x` | Yes       |
 
 ## Reporting a vulnerability
 
-Please report suspected security vulnerabilities privately to the Evertrust security team:
+Report suspected vulnerabilities privately to the Evertrust CSIRT at `csirt@evertrust.fr`. Do not open a public GitHub issue.
 
-- Email: `csirt@evertrust.fr`
-- PGP key: published at https://www.evertrust.io/.well-known/security.txt
+Encrypt the report with the CSIRT key:
 
-Include a description of the issue, reproduction steps, the plugin version, the SPIRE Server version, and the impact you observed. Do not open a public GitHub issue for security reports.
+- `Evertrust CSIRT <csirt@evertrust.fr>`, RSA 4096
+- Fingerprint `00C2 634A 9C25 79AA D917 92AC 1FE1 9D44 E6CC 102B`
+- Published at https://docs.evertrust.fr/security/pgp-key.asc
 
-## Disclosure timeline
+Include a description of the issue, reproduction steps, the plugin, SPIRE Server and Horizon versions, and the impact you observed.
 
-We aim to:
-
-1. Acknowledge receipt within 3 business days.
-2. Confirm the vulnerability and provide an initial assessment within 10 business days.
-3. Release a fix and a public advisory within 90 days, coordinating disclosure with the reporter where appropriate.
+Evertrust's vulnerability disclosure policy is at https://docs.evertrust.fr/security. Once the CSIRT has triaged a report, the maintainers publish a GitHub security advisory for this repository and request a CVE where one applies.
 
 ## Scope
 
@@ -46,10 +42,10 @@ The plugin runs as a SPIRE Server plugin process and inherits the SPIRE Server's
 
 A STRIDE-light walkthrough of the trust boundaries:
 
-- **Spoofing.** TLS pins the Horizon endpoint via `ServerName` derived from the operator-supplied URL. CA bundles are loaded from operator-controlled paths. `allow_insecure_endpoint` disables verification only when explicitly set; it always emits a permanent `WARN` diagnostic.
+- **Spoofing.** TLS verifies the Horizon endpoint's certificate against the host name in the operator-supplied URL (standard verification, no certificate pinning). CA bundles are loaded from operator-controlled paths. `allow_insecure_endpoint` disables verification only when explicitly set; it always emits a permanent `WARN` diagnostic.
 - **Tampering.** CSR signatures are verified at the SPIRE boundary before any HTTP call. Horizon's response is verified before SPIRE sees it: the issued certificate must carry the CSR's public key and be a CA allowed to sign certificates, each chain certificate must be signed by the next, and the final entry must be a self-signed CA before being promoted to `UpstreamX509Roots`. The root is not pinned: whichever self-signed CA Horizon returns over the authenticated connection becomes SPIRE's upstream root, so the TLS configuration of the Horizon endpoint is what protects it. Path-only secrets (no inline PEM or service-account token in HCL) prevent operator-supplied values from being smuggled through HCL into logs.
 - **Repudiation.** Each `MintX509CA` invocation generates a fresh UUIDv4 used as the `X-Request-Id` header to Horizon and as a `request_id` log field. Operators can correlate plugin and Horizon entries.
-- **Information disclosure.** HTTP error bodies from Horizon are deliberately not echoed into errors that surface back to SPIRE. The HCL decode error is generic to avoid quoting fragments that may contain operator-supplied credential values. A service-account token is sent only in the `X-API-TOKEN` header; errors name its file, never its content. The Horizon client never follows a redirect, so credentials are sent to the configured endpoint only; a 3xx answer fails the request. The metrics endpoint exposes only label-bucketed counters; no certificate material reaches it. Operators should bind `metrics_addr` to a loopback interface unless the host network is trusted.
+- **Information disclosure.** Horizon's HTTP error bodies are never echoed whole into errors that surface back to SPIRE. When Horizon answers with its JSON error envelope, only the `error`, `message`, `title` and `detail` fields are copied, with control characters stripped and each field truncated at 512 bytes; any other body leaves only the HTTP status. The HCL decode error is generic to avoid quoting fragments that may contain operator-supplied credential values. A service-account token is sent only in the `X-API-TOKEN` header; errors name its file, never its content. The Horizon client never follows a redirect, so credentials are sent to the configured endpoint only; a 3xx answer fails the request. The metrics endpoint exposes only label-bucketed counters; no certificate material reaches it. Operators should bind `metrics_addr` to a loopback interface unless the host network is trusted.
 - **Denial of service.** HTTP responses are capped at 4 MiB. Retries are bounded by `max_retries` with jittered backoff, preventing tight failure loops. The metrics HTTP server sets `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout`. `max_retries` is operator-controlled; setting it large is a misconfiguration, but a single backoff delay is capped at one minute before jitter, so it can neither overflow nor grow without bound, and `retry_backoff` may not exceed that cap.
 - **Elevation of privilege.** The plugin does not parse any user-supplied data outside SPIRE's CSR (which is signed and verified) and the operator-supplied HCL. The Horizon profile, not the plugin, decides which CA issues and what validity is granted. The plugin cannot escalate beyond the Horizon identity it is configured with.
 

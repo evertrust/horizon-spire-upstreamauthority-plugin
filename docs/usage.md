@@ -8,6 +8,8 @@ The plugin's only job is to obtain the **SPIRE intermediate CA** through Horizon
 
 Configuration in this document therefore controls how the intermediate CA is obtained (which Horizon profile mints it, what labels it carries, how the plugin reaches Horizon). It does not affect SVID signing, validity, or selectors. Those remain governed by SPIRE Server's own configuration and registration entries. See the [README architecture diagrams](../README.md#what-it-does) for the full mint and SVID-issuance flows.
 
+The plugin implements `MintX509CAAndSubscribe` only. It does not publish SPIRE's JWT signing keys (`PublishJWTKeyAndSubscribe`) or, as of SPIRE 1.16, its WIT signing keys (`PublishWITKeyAndSubscribe`), and it does not maintain a local trust bundle (`SubscribeToLocalBundle`). SPIRE Server treats these RPCs as optional: it keeps its JWT and WIT signing keys in its own trust bundle, and with `enable_wit_svids` it logs once that the UpstreamAuthority plugin does not support WIT-SVIDs.
+
 ## Top-level fields
 
 `plugin_data` is checked strictly at Configure and Validate: a setting not listed in this document, a setting given twice, or a setting with the wrong shape (a block where a single value is expected, for example) is a fatal error, so a misspelt optional setting cannot be silently ignored.
@@ -20,7 +22,7 @@ Configuration in this document therefore controls how the intermediate CA is obt
 | `password_auth` block       | block    | one of   | Local-account credentials. Mutually exclusive with `cert_auth` and `service_account_auth`.                                            |
 | `cert_auth` block           | block    | one of   | mTLS credentials. Mutually exclusive with `password_auth` and `service_account_auth`.                                                 |
 | `service_account_auth` block| block    | one of   | Horizon JWKS service account and a JWT read from a file (Horizon `>= 2.10.0`). Mutually exclusive with `password_auth` and `cert_auth`. |
-| `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake.                                                                    |
+| `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake. Falls back to `HORIZON_CA_BUNDLE_PATH` when empty.                  |
 | `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported).                                                      |
 | `owner`                     | string   | no       | Horizon Owner element applied to every issued intermediate.                                                                          |
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
@@ -36,9 +38,11 @@ Configuration in this document therefore controls how the intermediate CA is obt
 
 ## Authentication blocks
 
+Each field can also come from the environment variable in its "Env fallback" column, which the plugin reads only when the HCL field is empty: a value set in HCL always wins.
+
 ### `password_auth`
 
-| Field      | Required | Env override         |
+| Field      | Required | Env fallback         |
 | ---------- | -------- | -------------------- |
 | `api_id`   | yes      | `HORIZON_API_ID`     |
 | `api_key`  | yes      | `HORIZON_API_KEY`    |
@@ -47,7 +51,7 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 
 ### `cert_auth`
 
-| Field              | Required | Env override                   |
+| Field              | Required | Env fallback                   |
 | ------------------ | -------- | ------------------------------ |
 | `client_cert_path` | yes      | `HORIZON_CLIENT_CERT_PATH`     |
 | `client_key_path`  | yes      | `HORIZON_CLIENT_KEY_PATH`      |
@@ -58,7 +62,7 @@ PEM-encoded files. Both required. The plugin presents the certificate during the
 
 Requires Horizon `>= 2.10.0`.
 
-| Field        | Required | Env override                         |
+| Field        | Required | Env fallback                         |
 | ------------ | -------- | ------------------------------------ |
 | `name`       | yes      | `HORIZON_SERVICE_ACCOUNT`            |
 | `token_path` | yes      | `HORIZON_SERVICE_ACCOUNT_TOKEN_PATH` |
@@ -141,7 +145,7 @@ The last row is the single biggest source of confusion. If you set `dn_template 
 
 ## Label templates
 
-The plugin exposes the following runtime values that operator label templates can reference via `${spire.<key>}` substitution. The plugin no longer injects any Horizon labels of its own; operators decide which Horizon labels to populate, with what.
+The plugin exposes the following runtime values that operator label templates can reference via `${spire.<key>}` substitution. The plugin does not inject any Horizon labels of its own; operators decide which Horizon labels to populate, with what.
 
 | Variable                 | Value                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------- |

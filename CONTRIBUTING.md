@@ -4,7 +4,7 @@ Thank you for considering a contribution to the Horizon SPIRE UpstreamAuthority 
 
 ## Reporting issues
 
-Please report bugs and feature requests through [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server version, Horizon version, plugin version, the relevant section of your `server.conf` (with secrets redacted), and the SPIRE Server log around the failure.
+Please report bugs and feature requests through [GitHub Issues](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues). Include the SPIRE Server, Horizon and plugin versions, the error message, and the `request_id` from the failing log line. Do not paste `server.conf` or unredacted logs into a public issue. Evertrust customers should contact Evertrust support instead, which can take configuration and logs privately.
 
 For suspected security issues, do **not** open a public issue; see [SECURITY.md](SECURITY.md).
 
@@ -38,16 +38,20 @@ Useful tasks (`mise tasks` lists them all):
 | `mise run fuzz`       | Run fuzz targets for FUZZTIME (default 30s)                           |
 | `mise run spire-host` | Run the SPIRE plugin-host conformance smoke test                      |
 | `mise run scan`       | Run `gosec` and `govulncheck`                                         |
-| `mise run e2e`        | Run end-to-end tests (requires Docker, see [usage.md](docs/usage.md)) |
-| `mise run check`      | The CI gate: `tidy-check`, `vet`, `lint`, `test`, `scan`              |
+| `mise run e2e`        | Run end-to-end tests (Docker, `mongoimport`, a Horizon licence in `HORIZON_LICENSE`) |
+| `mise run check`      | The CI gate except the SPIRE host test: `tidy-check`, `vet`, `lint`, `test`, `scan` |
 
 ## Pull request workflow
 
 1. Fork the repository and create a topic branch from `main`.
 2. Add tests for any behaviour change. The plugin targets at least 80% line coverage on `internal/horizon/...` with the race detector enabled.
-3. Run `mise run check` locally and ensure it is green.
+3. Run `mise run check` and `mise run spire-host` locally and ensure both are green. Together they are what CI requires before merge.
 4. Open a pull request describing the change, the motivation, and any operator-visible impact.
 5. PRs are reviewed by Evertrust engineering. Expect at least one review round before merge.
+
+## Toolchain changes
+
+`mise.toml` pins every tool, and `mise.lock` records each one's version and, for downloaded archives, its URL and checksum. Installs are locked: a pin that is not in `mise.lock` fails `mise install`. After changing a pin in `mise.toml`, run `mise lock` and commit `mise.lock` in the same pull request.
 
 ## Coding conventions
 
