@@ -9,4 +9,16 @@
   "cryptoType": "legacy",
   "crtLifetime": "365 days",
   "checkPop": true
+},
+{
+  "_id": {
+    "$oid": "6b17ee417d37869e37181e0a"
+  },
+  "name": "integrated-subca",
+  "type": "integrated",
+  "certType": "certificationAuthority",
+  "signAlg": "SHA256",
+  "cryptoType": "legacy",
+  "crtLifetime": "365 days",
+  "checkPop": true
 }]

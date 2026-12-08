@@ -166,7 +166,7 @@
     "authorizationMode": "authorized",
     "name": "spire-intermediate-ca",
     "enabled": true,
-    "pkiConnector": "integrated-clientserver",
+    "pkiConnector": "integrated-subca",
     "authorizationLevels": {
       "revoke": {
         "accessLevel": "authorized"
