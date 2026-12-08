@@ -4,17 +4,20 @@
 package horizon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	upstreamauthorityv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/upstreamauthority/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
 	"github.com/stretchr/testify/require"
@@ -125,6 +128,40 @@ func TestBreakerOpensOnFailuresAfterHorizonActed(t *testing.T) {
 			clock.advance(5 * time.Minute)
 			require.Error(t, mintOnce(t, p))
 			require.Equal(t, 2, fh.SubmitCalls())
+		})
+	}
+}
+
+// When Horizon issued a certificate SPIRE cannot use, the ERROR line and the
+// breaker's error name it, since it stays in Horizon and the plugin cannot
+// revoke it: whether the certificate itself was refused or its trust chain
+// could not be fetched.
+func TestBreakerNamesTheCertificateHorizonIssued(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(*testing.T, *FakeHorizon)
+	}{
+		{"issued certificate rejected", endEntityLeaf},
+		{"trust chain fetch fails", func(_ *testing.T, fh *FakeHorizon) { fh.TCStatusCode = http.StatusInternalServerError }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fh := NewFakeHorizon(t)
+			tc.setup(t, fh)
+			p, clock := breakerPlugin(t, fh)
+			var logs bytes.Buffer
+			p.SetLogger(hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Error}))
+
+			require.Error(t, mintOnce(t, p))
+			require.Contains(t, logs.String(), "it stays in Horizon")
+			require.Contains(t, logs.String(), "cert_id=cert-1")
+
+			clock.advance(10 * time.Second)
+			err := mintOnce(t, p)
+			require.Equal(t, codes.Unavailable, status.Code(err), "err=%v", err)
+			require.ErrorContains(t, err, "certificate cert-1")
 		})
 	}
 }
@@ -247,4 +284,11 @@ func TestSubmitFailureOutcome(t *testing.T) {
 	for _, tc := range cases {
 		require.Equal(t, tc.want, submitFailureOutcome(tc.err), tc.name)
 	}
+}
+
+func TestIssuedCertificateID(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "cert-1", issuedCertificateID(fmt.Errorf("submit enroll: %w", &chainFetchError{certID: "cert-1", err: errors.New("x")})))
+	require.Empty(t, issuedCertificateID(&chainFetchError{err: errors.New("x")}), "an unknown ID stays unknown")
+	require.Empty(t, issuedCertificateID(&requestSentError{err: &httpStatusError{code: 503}}), "nothing known to be issued")
 }

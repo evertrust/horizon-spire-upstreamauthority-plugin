@@ -62,9 +62,9 @@ func (p *Plugin) MintX509CAAndSubscribe(req *upstreamauthorityv1.MintX509CAReque
 	}
 
 	ctx := withRequestID(stream.Context(), requestID)
-	result, outcome, err := enrollWithHorizon(ctx, primary, cfg, csr, req.GetCsr(), version, logger)
+	result, outcome, issuedCertID, err := enrollWithHorizon(ctx, primary, cfg, csr, req.GetCsr(), version, logger)
 	if err != nil {
-		p.recordMintFailure(outcome, "", logger)
+		p.recordMintFailure(outcome, issuedCertID, logger)
 		return err
 	}
 
@@ -112,20 +112,29 @@ func checkMintCSR(der []byte, allowedTrustDomains []string) (*x509.CertificateRe
 
 // enrollWithHorizon is mint steps 2 and 3: build the WebRA enroll request,
 // submit it, and accept only an approved or completed request. On failure it
-// returns the metrics outcome and the gRPC status to send back.
-func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x509.CertificateRequest, csrDER []byte, version string, logger hclog.Logger) (*EnrollResult, string, error) {
+// returns the metrics outcome, the ID of the certificate Horizon issued when
+// it issued one, and the gRPC status to send back.
+func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x509.CertificateRequest, csrDER []byte, version string, logger hclog.Logger) (*EnrollResult, string, string, error) {
 	enroll, err := buildEnrollRequest(cfg, csr, pemFromCSRBytes(csrDER), version)
 	if err != nil {
-		return nil, "enroll_build_failed", status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
+		return nil, "enroll_build_failed", "", status.Errorf(codes.InvalidArgument, "build enroll request: %v", err)
 	}
 
 	result, err := primary.SubmitEnroll(ctx, enroll)
 	if err != nil {
-		logger.Error("Horizon enroll submit failed", "error", err)
+		certID := issuedCertificateID(err)
+		if certID != "" {
+			// Horizon has issued by now, and the plugin holds no revoke
+			// permission: name the certificate so the operator can find it.
+			logger.Error("Horizon issued a certificate whose trust chain could not be fetched; it stays in Horizon",
+				"cert_id", certID, "error", err)
+		} else {
+			logger.Error("Horizon enroll submit failed", "error", err)
+		}
 		// SubmitEnroll already prefixes its error with "submit enroll:";
 		// re-wrapping here would produce "submit enroll: submit enroll: ..."
 		// in SPIRE Server logs.
-		return nil, submitFailureOutcome(err), status.Errorf(codes.Internal, "%v", err)
+		return nil, submitFailureOutcome(err), certID, status.Errorf(codes.Internal, "%v", err)
 	}
 	if result.Lenient {
 		logger.Warn("Horizon response did not match the horizon-go model; read only the fields the plugin needs",
@@ -134,14 +143,14 @@ func enrollWithHorizon(ctx context.Context, primary Client, cfg *Config, csr *x5
 
 	switch result.Status {
 	case "approved", "completed":
-		return result, "", nil
+		return result, "", "", nil
 	case "pending":
-		return nil, "horizon_pending", status.Error(codes.FailedPrecondition,
+		return nil, "horizon_pending", "", status.Error(codes.FailedPrecondition,
 			"Horizon profile returned status=pending; configure the profile to auto-approve SPIRE enrollment requests")
 	case "denied":
-		return nil, "horizon_denied", status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
+		return nil, "horizon_denied", "", status.Error(codes.PermissionDenied, "Horizon denied the enrollment request")
 	default:
-		return nil, "horizon_error", status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", sanitizeField(result.Status))
+		return nil, "horizon_error", "", status.Errorf(codes.Internal, "Horizon returned unexpected request status %q", sanitizeField(result.Status))
 	}
 }
 
