@@ -23,7 +23,7 @@ The plugin implements `MintX509CAAndSubscribe` only. It does not publish SPIRE's
 | `cert_auth` block           | block    | one of   | mTLS credentials. Mutually exclusive with `password_auth` and `service_account_auth`.                                                 |
 | `service_account_auth` block| block    | one of   | Horizon JWKS service account and a JWT read from a file (Horizon `>= 2.10.0`). Mutually exclusive with `password_auth` and `cert_auth`. |
 | `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake. Falls back to `HORIZON_CA_BUNDLE_PATH` when empty.                  |
-| `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported).                                                      |
+| `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported). An HTTPS proxy's certificate is verified against the proxy's host name, with `ca_bundle_path` when it is set, otherwise the system roots, so the bundle must then hold the CA of both the proxy and Horizon. |
 | `owner`                     | string   | no       | Horizon Owner element applied to every issued intermediate.                                                                          |
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |

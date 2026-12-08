@@ -105,16 +105,14 @@ func buildPrimaryAuth(cfg *Config, readFile readFileFunc) (*horizon.Configuratio
 // this function with an unvalidated configuration. The url.Parse fallback
 // below is defensive only.
 func newHorizonConfiguration(cfg *Config, readFile readFileFunc) (*horizon.Configuration, error) {
+	// ServerName is left empty on purpose. net/http fills it in for each
+	// handshake from the host being dialled: the endpoint's host for
+	// Horizon, and the proxy's host for the TLS connection to an https
+	// proxy. Setting it here would apply to both, so the proxy's certificate
+	// would be checked against Horizon's host name and every https proxy
+	// would fail. Horizon's certificate is still verified against the
+	// endpoint's host name (TestHorizonCertificateStillChecked...).
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-
-	// Pin ServerName explicitly from the configured endpoint so TLS
-	// verification uses the operator-declared host rather than relying on
-	// per-request URL extraction; this makes hostname mismatches surface as a
-	// clear error. parseConfig has already validated cfg.Endpoint so the parse
-	// must succeed; the guarded fallback is defensive only.
-	if u, err := url.Parse(cfg.Endpoint); err == nil && u.Hostname() != "" {
-		tlsCfg.ServerName = u.Hostname()
-	}
 
 	if cfg.CABundlePath != "" {
 		bundle, err := readFile(cfg.CABundlePath)
