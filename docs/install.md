@@ -8,7 +8,7 @@ This guide covers installing the Horizon SPIRE UpstreamAuthority plugin alongsid
 - A reachable Horizon endpoint (`>= 2.7.0`) with at least one WebRA profile configured to issue intermediate CAs and a Horizon identity (local account, mTLS certificate, or service account on Horizon `>= 2.10.0`) authorised to submit enroll requests against that profile.
 - Either:
   - A pre-built plugin binary from [GitHub releases](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/releases) (Linux `amd64` or `arm64`), or
-  - Go `1.27` or newer on the build host.
+  - git, and either mise or Go `1.27` or newer, on the build host (Option 2).
 
 ## Option 1: install a release binary
 
@@ -67,6 +67,13 @@ Release archives are built for Linux, `amd64` and `arm64`. On macOS, build from 
    mise run build
    ```
 
+   `mise.lock` pins the tools for Linux (`x64`, `arm64`) and Apple-silicon macOS. Without mise, Go `1.27` or newer builds the same binary:
+
+   ```bash
+   go build -ldflags "-s -w -X main.version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" \
+     -o bin/horizon-spire-upstreamauthority-plugin ./cmd/horizon-spire-upstreamauthority-plugin
+   ```
+
 3. The binary lands at `bin/horizon-spire-upstreamauthority-plugin`. Install it the same way as the release binary in Option 1.
 
 ## Configure SPIRE Server
@@ -103,8 +110,8 @@ For the full configuration surface, see [usage.md](usage.md).
 ## Permissions
 
 - The plugin binary must be readable and executable by the SPIRE Server process owner.
-- Sensitive files (client cert, client key, CA bundle) must be readable by the same owner. Permissions of `0400` for keys and `0444` for certificates are recommended.
-- The plugin only ever calls Horizon and exposes no inbound network surface other than the SPIRE plugin pipe.
+- Sensitive files (client cert, client key, service-account token, CA bundle) must be readable by the same owner. Permissions of `0400` for keys and `0444` for certificates are recommended.
+- The plugin connects only to the configured Horizon endpoint, through `proxy_url` when one is set. Its inbound surface is the SPIRE plugin pipe, plus the Prometheus listener when `metrics_addr` is set: bind that to a loopback address.
 
 ## Updating
 

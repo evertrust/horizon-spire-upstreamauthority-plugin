@@ -13,7 +13,7 @@ For suspected security issues, do **not** open a public issue; see [SECURITY.md]
 Requirements:
 
 - [mise](https://mise.jdx.dev), which installs the Go toolchain and the analysis tools pinned in `mise.toml`
-- Docker (for the optional end-to-end test suite)
+- Docker (for the optional end-to-end test suite), with pull access to the Horizon image: `harbor.infra.evertrust.io/library/horizon:<HRZ_VERSION>` by default (run `docker login` first), or the registry set in `REGISTRY_URL`. `HRZ_VERSION` defaults to `2.8.0`, the only version with fixtures under `test/e2e/fixtures`.
 - `mongoimport` from MongoDB Database Tools (only required for the e2e suite)
 
 Get the source:

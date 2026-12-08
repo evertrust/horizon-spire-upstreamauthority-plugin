@@ -4,7 +4,7 @@ This page lists the most common operator-facing issues. For configuration field 
 
 ## Diagnose
 
-The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails, when Horizon issues a certificate SPIRE cannot use, when a mint fails after Horizon acted on its request and the plugin stops submitting for a while (item 12), and when the metrics listener stops unexpectedly or a reconfigure loses it (item 7). Diagnostics from `Validate` carry `error:` or `warning:` prefixes in the SPIRE Server logs. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
+The plugin logs at `INFO` when Configure completes (`horizon upstreamauthority plugin configured`) and when Horizon issues an intermediate (`Horizon issued SPIRE intermediate`); at `WARN` for configuration warnings, such as `allow_insecure_endpoint`, and when a Horizon response does not match the `horizon-go` model; at `ERROR` when an enrollment submission fails, when Horizon issues a certificate SPIRE cannot use, when a mint fails after Horizon acted on its request and the plugin stops submitting for a while (item 12), and when the metrics listener stops unexpectedly or a reconfigure loses it (item 7). `spire-server validate` prints the plugin's configuration diagnostics with an `error:` or `warning:` prefix; at Configure, a fatal one fails with `invalid plugin_data: <message>` and each warning is logged as `plugin configuration warning`. Every `MintX509CA` log line includes a `request_id` field; the same value is sent as the `X-Request-Id` header to Horizon for correlation across both systems.
 
 ## Top issues
 
@@ -49,7 +49,9 @@ The plugin checks what Horizon returns before SPIRE sees it. When a check fails,
 - `chain is not signed in order`: a certificate in Horizon's chain is not signed by the next one. Check the issuing CA's chain in Horizon.
 - `last chain entry is not a self-signed CA`: Horizon's `/api/v1/rfc5280/tc` returned a chain that does not end at a self-signed root, usually because Horizon does not know the issuing CA's own issuer. Import the full chain up to the root into Horizon.
 
-### 6. `metrics_addr is not a valid host:port listen address`
+`decode chain: ...`, with the outcome `chain_decode_failed`, is the same situation one step earlier: Horizon returned a certificate or a chain entry that does not parse as X.509, or an empty trust chain (`chain returned no certificates`). The `ERROR` line names the certificate, which stays in Horizon, and the plugin stops submitting for a while, as above.
+
+### 6. `metrics_addr "<addr>" is not a valid host:port listen address`
 
 `metrics_addr` requires a numeric port. Use `127.0.0.1:9090`, not `localhost:prometheus`. Bind to a loopback interface unless the host network is trusted; the metrics expose certificate issuance cadence and rate.
 
@@ -67,18 +69,18 @@ Both `client_cert_path` and `client_key_path` are required when `cert_auth` is s
 
 ### 9. `horizon POST /api/v1/requests/submit returned HTTP 400: REQ-XXX: <detail>`
 
-When Horizon rejects a submit, the plugin extracts the structured fields from Horizon's JSON error envelope (`error`, `message`, `title`, `detail`) and appends them to the error returned to SPIRE Server. Example log line:
+When Horizon rejects a submit, the plugin reads Horizon's JSON error envelope and appends Horizon's error code (`error`) and the first non-empty of `detail`, `message` and `title`, each sanitised and capped at 512 bytes, to the error returned to SPIRE Server. Example log line:
 
 ```
-level=error msg="Fatal run error" error="rpc error: code = Internal desc = upstreamauthority(horizon): submit enroll: submit enroll: horizon POST /api/v1/requests/submit returned HTTP 400: REQ-002: SAN Element: 'URI' must have at least 1 value(s), found 0"
+level=error msg="Fatal run error" error="rpc error: code = Internal desc = upstreamauthority(horizon): submit enroll: horizon POST /api/v1/requests/submit returned HTTP 400: REQ-002: SAN Element: 'URI' must have at least 1 value(s), found 0; not retried, the request had already reached Horizon"
 ```
 
-The `REQ-002: ...` suffix is the Horizon-side diagnostic. Look it up in the Horizon admin guide for the exact remediation. Common causes:
+The `REQ-002: ...` part after `returned HTTP 400:` is the Horizon-side diagnostic: look it up in the Horizon admin guide for the exact remediation. A submission Horizon answers with an error status always ends with `; not retried, the request had already reached Horizon`. Common causes:
 
 - `REQ-002 SAN Element: 'URI' must have at least 1 value(s)`: the Horizon profile mandates a URI SAN but the CSR submitted by SPIRE has none. Either relax the profile or ensure SPIRE Server is configured with a trust domain (the SPIFFE URI SAN comes from there).
 - Validation errors on `Subject` elements: revisit `dn_strategy` / `dn_template` against the Horizon profile schema. See [Subject DN in usage.md](usage.md#subject-dn).
 
-If the suffix is absent (only `returned HTTP <code>` is printed), Horizon either returned a non-JSON body (typically a reverse-proxy error page) or a body that did not match the envelope schema. Inspect Horizon-side logs using the `X-Request-Id` value the plugin propagates on every request.
+If nothing but that note follows `returned HTTP <code>`, Horizon returned a non-JSON body (typically a reverse-proxy error page), a body over 64 KiB, or JSON without the envelope fields. Inspect Horizon-side logs using the `X-Request-Id` value the plugin propagates on every request.
 
 ### 10. `read service account token`, `service account token file ... is empty` or `does not hold a single compact JWT`
 
