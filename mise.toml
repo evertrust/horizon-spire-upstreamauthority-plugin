@@ -117,7 +117,7 @@ run = "go test -tags=spire_host -race -count=1 ./..."
 
 [tasks.e2e]
 description = "End-to-end tests against a Horizon container (Docker, HORIZON_LICENSE, mongoimport)"
-run = "go test -tags=e2e -race -count=1 -timeout=20m ./test/e2e/..."
+run = "go test -tags=e2e -race -count=1 -v -timeout=20m ./test/e2e/..."
 
 # ---------------------------------------------------------------------------
 # Security scan

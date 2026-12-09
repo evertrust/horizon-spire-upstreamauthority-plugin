@@ -199,3 +199,32 @@ func newCSR(t *testing.T, trustDomain string) []byte {
 	require.NoError(t, err)
 	return der
 }
+
+// Without a Horizon licence the suite skips, so a run without one passes
+// unseen. CI sets E2E_REQUIRED so that a missing licence fails the run
+// instead.
+func TestUpWithoutLicence(t *testing.T) {
+	t.Setenv("HORIZON_LICENSE", "")
+
+	t.Run("skips when E2E_REQUIRED is unset", func(t *testing.T) {
+		t.Setenv("E2E_REQUIRED", "")
+		_, err := Up(context.Background(), t)
+		require.True(t, IsSkip(err), "err=%v", err)
+	})
+	t.Run("fails when E2E_REQUIRED is set", func(t *testing.T) {
+		t.Setenv("E2E_REQUIRED", "1")
+		_, err := Up(context.Background(), t)
+		require.Error(t, err)
+		require.False(t, IsSkip(err), "a required run must not skip")
+		require.ErrorContains(t, err, "E2E_REQUIRED")
+	})
+}
+
+// The fixtures directory follows HRZ_FIXTURES_VERSION when set, so a newer
+// Horizon image can start from an older version's database dump.
+func TestFixturesVersion(t *testing.T) {
+	t.Setenv("HRZ_FIXTURES_VERSION", "")
+	require.Equal(t, "2.12.2", fixturesVersion("2.12.2"))
+	t.Setenv("HRZ_FIXTURES_VERSION", "2.8")
+	require.Equal(t, "2.8", fixturesVersion("2.12.2"))
+}

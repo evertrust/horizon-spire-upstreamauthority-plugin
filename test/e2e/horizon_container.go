@@ -68,17 +68,22 @@ type HorizonInstance struct {
 // is responsible for invoking Down on test cleanup.
 //
 // The function returns errSkip when HORIZON_LICENSE is unset, signalling to
-// the caller that the test should be skipped. Any other error is treated as
-// a setup failure.
+// the caller that the test should be skipped, unless E2E_REQUIRED is set:
+// CI sets it so that a missing licence fails the run instead of passing
+// unseen. Any other error is treated as a setup failure.
 func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 	t.Helper()
 
 	license := os.Getenv("HORIZON_LICENSE")
 	if license == "" {
+		if os.Getenv("E2E_REQUIRED") != "" {
+			return nil, errors.New("HORIZON_LICENSE is unset but E2E_REQUIRED is set: the end-to-end suite must run, not skip")
+		}
 		return nil, errSkip
 	}
 
 	hrzVersion := envOrDefault("HRZ_VERSION", "2.8.0")
+	fixtures := fixturesVersion(hrzVersion)
 	mongoVersion := envOrDefault("MONGO_VERSION", "7.0")
 
 	netResource, err := network.New(ctx)
@@ -93,14 +98,14 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		return nil, fmt.Errorf("mongo: %w", err)
 	}
 
-	if err := loadDBDump(ctx, t, hrzVersion, mongoExternal); err != nil {
+	if err := loadDBDump(ctx, t, fixtures, mongoExternal); err != nil {
 		_ = mongo.Terminate(ctx)
 		cleanupNet()
 		return nil, fmt.Errorf("load db dump: %w", err)
 	}
 
 	hrzName := fmt.Sprintf("horizon-%d", time.Now().UnixNano())
-	extraEnv, err := loadHorizonEnvFile(hrzVersion)
+	extraEnv, err := loadHorizonEnvFile(fixtures)
 	if err != nil {
 		_ = mongo.Terminate(ctx)
 		cleanupNet()
@@ -393,4 +398,12 @@ func dumpHorizonLogs(ctx context.Context, t *testing.T, c testcontainers.Contain
 		return
 	}
 	t.Logf("horizon container logs:\n%s", string(b))
+}
+
+// fixturesVersion is the version whose fixtures under fixtures/horizon_conf
+// seed Horizon: HRZ_FIXTURES_VERSION when set, else the Horizon version
+// itself. Setting it lets a newer Horizon image start from an older
+// version's database dump and migrate it.
+func fixturesVersion(hrzVersion string) string {
+	return envOrDefault("HRZ_FIXTURES_VERSION", hrzVersion)
 }
