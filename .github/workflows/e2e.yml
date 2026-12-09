@@ -20,7 +20,7 @@ jobs:
     name: E2E (Horizon container)
     # Three containers, one of them a JVM (Horizon), next to a -race test
     # binary: the 8 GB runner, for headroom over the default 4 GB.
-    runs-on: runs-on=${{ github.run_id }}/runner=evertrust-large
+    runs-on: ${{ vars.RUNS_ON_LINUX_MEDIUM }}
     permissions:
       contents: read
       id-token: write

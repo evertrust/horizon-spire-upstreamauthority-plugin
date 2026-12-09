@@ -103,7 +103,7 @@ run = [
 [tasks.fuzz]
 description = "Run each fuzz target for FUZZTIME (default 30s), stop at the first failure"
 run = '''
-for t in FuzzParseDNTemplate FuzzSplitDNFields FuzzDecodeOne FuzzParseChain; do
+for t in FuzzParseDNTemplate FuzzSplitDNFields FuzzDecodeOne FuzzParseChain FuzzParseConfigNeverPanics; do
   FUZZTIME="${FUZZTIME:-30s}" scripts/fuzz.sh ./internal/horizon/ "$t" || exit 1
 done
 '''

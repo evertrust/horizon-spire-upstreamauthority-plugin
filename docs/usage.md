@@ -16,29 +16,29 @@ The plugin implements `MintX509CAAndSubscribe` only. It does not publish SPIRE's
 
 | Field                       | Type     | Required | Description                                                                                                                          |
 | --------------------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `endpoint`                  | string   | yes      | Horizon endpoint, must use `https://` unless `allow_insecure_endpoint = true`. URL must include a host and must not embed userinfo.  |
-| `allow_insecure_endpoint`   | bool     | no       | When `true`, disables TLS verification on Horizon traffic and permits an `http://` endpoint. Always emits a `WARN` diagnostic.        |
+| `endpoint`                  | string   | yes      | Horizon endpoint, must use `https://` unless `allow_insecure_endpoint = true`. URL must include a host and must not embed userinfo. Redirects are never followed: a `3xx` answer fails the request, so point it at Horizon itself. |
+| `allow_insecure_endpoint`   | bool     | no       | When `true`, disables TLS certificate verification on Horizon traffic, including the certificate of an `https://` proxy, and permits an `http://` endpoint. Always emits a `WARN` diagnostic. |
 | `profile`                   | string   | yes      | Horizon WebRA profile that issues SPIRE intermediate CAs.                                                                            |
 | `password_auth` block       | block    | one of   | Local-account credentials. Mutually exclusive with `cert_auth` and `service_account_auth`.                                            |
 | `cert_auth` block           | block    | one of   | mTLS credentials. Mutually exclusive with `password_auth` and `service_account_auth`.                                                 |
 | `service_account_auth` block| block    | one of   | Horizon JWKS service account and a JWT read from a file (Horizon `>= 2.10.0`). Mutually exclusive with `password_auth` and `cert_auth`. |
-| `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake. Falls back to `HORIZON_CA_BUNDLE_PATH` when empty.                  |
-| `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported). An HTTPS proxy's certificate is verified against the proxy's host name, with `ca_bundle_path` when it is set, otherwise the system roots, so the bundle must then hold the CA of both the proxy and Horizon. |
+| `ca_bundle_path`            | string   | no       | Path to a PEM bundle of CAs trusted for the Horizon TLS handshake. Falls back to `HORIZON_CA_BUNDLE_PATH` when empty. Read at Configure only, so a replaced bundle is used from the next Configure. |
+| `proxy_url`                 | string   | no       | HTTP or HTTPS proxy URL (must include a scheme and a host; SOCKS not supported). An HTTPS proxy's certificate is verified against the proxy's host name, with `ca_bundle_path` when it is set, otherwise the system roots, so the bundle must then hold the CA of both the proxy and Horizon. Without `proxy_url` the plugin connects to Horizon directly: the `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables are ignored. |
 | `owner`                     | string   | no       | Horizon Owner element applied to every issued intermediate.                                                                          |
 | `team`                      | string   | no       | Horizon Team element applied to every issued intermediate.                                                                           |
 | `contact_email`             | string   | no       | Horizon Contact Email element applied to every issued intermediate.                                                                  |
-| `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip`, or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
+| `dn_strategy`               | string   | no       | Picks a single CN value from the SPIRE-supplied CSR. One of `cn`, `dns`, `uri`, `ip` (matched in any case), or any literal value. Default `uri`. **Ignored when `dn_template` is set.** See [Subject DN](#subject-dn). |
 | `dn_template`               | string   | no       | RFC 4514 DN string, parsed into Horizon subject elements and checked at Configure. **Takes precedence over `dn_strategy`**; when set, the strategy is not consulted. See [Subject DN](#subject-dn). |
 | `labels`                    | map      | no       | Operator-supplied Horizon labels. Values may reference `${spire.<key>}` runtime variables; see [Label templates](#label-templates).    |
 | `allowed_trust_domains`     | list     | no       | Allowlist of SPIFFE trust domains. Empty (default) permits any. Match is case-sensitive.                                              |
-| `timeout`                   | duration | no       | Horizon HTTP timeout. Default `30s`.                                                                                                  |
-| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). A TLS failure is not retried: a Horizon certificate that does not verify, or Horizon refusing the client certificate, fails the same way every time. The enrollment submission is retried only when it never reached Horizon (a DNS or connection failure, or a TLS handshake that timed out or was cut off), never after. Default `3`. |
-| `retry_backoff`             | duration | no       | Base delay for exponential backoff, at most `1m`. Each retry doubles the delay up to `1m`, then applies ±50 % jitter. Default `1s`.                                                                                     |
-| `metrics_addr`              | string   | no       | Optional `host:port` for the Prometheus exposition endpoint. When unset, no listener is started.                                      |
+| `timeout`                   | duration | no       | Horizon HTTP timeout, positive. Default `30s`.                                                                                        |
+| `max_retries`               | int      | no       | Maximum retries on transient failures (HTTP 5xx, 408, 429, network errors). A TLS failure is not retried: a Horizon certificate that does not verify, or Horizon refusing the client certificate, fails the same way every time. The enrollment submission is retried only when it never reached Horizon (a DNS or connection failure, or a TLS handshake that timed out or was cut off), never after. Must be `>= 0`; `0` disables retries. Default `3`. |
+| `retry_backoff`             | duration | no       | Base delay for exponential backoff, positive and at most `1m`. Each retry doubles the delay up to `1m`, then applies ±50 % jitter. Default `1s`.                                                                                     |
+| `metrics_addr`              | string   | no       | Optional `host:port` for the Prometheus exposition endpoint. When unset, no listener is started. An address that cannot be bound fails Configure ([troubleshooting](troubleshooting.md), item 7). |
 
 ## Authentication blocks
 
-Each field can also come from the environment variable in its "Env fallback" column, which the plugin reads only when the HCL field is empty: a value set in HCL always wins.
+Each field can also come from the environment variable in its "Env fallback" column, which the plugin reads only when the HCL field is empty: a value set in HCL always wins. The block itself must still be declared, and may be empty (`password_auth {}`): environment variables never select an authentication mode.
 
 ### `password_auth`
 
@@ -56,7 +56,7 @@ Headers `X-Api-ID` and `X-Api-Key` are added to every Horizon request.
 | `client_cert_path` | yes      | `HORIZON_CLIENT_CERT_PATH`     |
 | `client_key_path`  | yes      | `HORIZON_CLIENT_KEY_PATH`      |
 
-PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake.
+PEM-encoded files. Both required. The plugin presents the certificate during the Horizon TLS handshake. Both files are read at Configure only, so a renewed certificate is used from the next Configure.
 
 ### `service_account_auth`
 
@@ -73,7 +73,7 @@ How the plugin uses it:
 
 - Headers `X-API-SVA` (the account name) and `X-API-TOKEN` (the JWT) are added to every Horizon request. Horizon opens no session for a service account, so the token travels on every call. The token is not sent as `Authorization: Bearer`, because Horizon applies its CSRF check to any non-GET request carrying an `Authorization` header, and an enrollment is a POST.
 - `token_path` is read on every request, so a token rotated in place is used without restarting SPIRE Server. The file must hold one compact JWT; surrounding whitespace is ignored.
-- The file is also read once at Configure, so a missing, empty or malformed token fails the configuration instead of the first mint.
+- The file is also read once at Configure, so a missing or empty file, or one that does not hold a single token (whitespace or control characters inside it), fails the configuration instead of the first mint. The JWT itself (structure, signature, expiry) is checked only by Horizon, when a mint sends it.
 - The plugin never obtains or renews the token itself. Something else must keep the file current: on Kubernetes, a projected service-account token, which the kubelet rotates (see the [worked example](#service-account-on-kubernetes)); elsewhere, a sidecar or a timer that fetches a fresh token from the identity provider and replaces the file atomically. Once the token expires, Horizon answers `401`.
 - A token that cannot be read fails the attempt before anything is sent to Horizon, and is not retried.
 
@@ -92,7 +92,7 @@ else:
 
 The two fields do not compose. The CN written in `dn_template` is not overridden by `dn_strategy`, and a value picked by `dn_strategy` is not appended to a template. Pick one mechanism per deployment.
 
-The plugin rejects the combination `dn_template` + custom-literal `dn_strategy` (any string outside `cn`/`dns`/`uri`/`ip`) at Configure time, because that pairing is ambiguous and almost always a misconfiguration. Standard `dn_strategy` values combined with a non-empty `dn_template` are accepted but the strategy is silently ignored; the template alone determines the DN.
+The plugin rejects the combination `dn_template` + custom-literal `dn_strategy` (any string outside `cn`/`dns`/`uri`/`ip`, in any case) at Configure time, because that pairing is ambiguous and almost always a misconfiguration. Standard `dn_strategy` values combined with a non-empty `dn_template` are accepted but the strategy is silently ignored; the template alone determines the DN.
 
 ### `dn_strategy` (default mechanism)
 
@@ -105,6 +105,8 @@ Builds a single-element DN of the form `CN=<value>` where the value comes from t
 | `uri` (default) | First URI SAN (the SPIFFE URI)             | CSR has no URI SANs          |
 | `ip`            | First IP SAN, stringified                  | CSR has no IP SANs           |
 | any other text  | The literal string itself, used verbatim   | never                        |
+
+The keywords are matched in any case (`URI` is the `uri` strategy, not a literal CN), and the value is trimmed of surrounding whitespace.
 
 `uri` is the default because SPIRE-generated intermediate CSRs always carry the trust-domain SPIFFE URI as a URI SAN.
 
@@ -126,7 +128,8 @@ ou.1 = "Platform"
 
 Rules:
 - `TYPE` is one of the attributes Horizon accepts, in any case: `cn`, `e`, `ou`, `st`, `l`, `o`, `c`, `dc`, `uid`, `serialNumber`, `surname`, `givenName`, `unstructuredAddress`, `unstructuredName`, `organizationIdentifier`, `uniqueIdentifier`, `street`, `description`, `t`. The plugin sends Horizon's spelling: `SERIALNUMBER=FR-001` becomes `serialNumber.1`. Any other attribute (`OU1`, `EMAILADDRESS`, `SN`) is a fatal Configure error.
-- Literal commas inside a value must be backslash-escaped: `CN=Acme\, Inc.,O=Acme` sends `Acme, Inc.`. A backslash escapes the character after it (`\\` is one backslash); a value ending in a lone backslash is a fatal Configure error.
+- Literal commas inside a value must be backslash-escaped in the DN: `CN=Acme\, Inc.,O=Acme` sends `Acme, Inc.`. A backslash escapes the character after it (`\\` in the DN is one backslash); a value ending in a lone backslash is a fatal Configure error.
+- HCL resolves its own backslash escapes before the plugin parses the DN, and refuses `\,`, so double every DN backslash in `server.conf`: `dn_template = "CN=Acme\\, Inc.,O=Acme"`. A literal backslash in a value is `\\\\` in HCL.
 - Leading and trailing whitespace around each entry is trimmed.
 - Empty entries are skipped silently; an entry with no `=` or with an empty TYPE/VALUE is a fatal parse error.
 - Unicode is preserved (UTF-8). Invalid UTF-8 bytes are replaced with U+FFFD before being sent to Horizon.
@@ -152,7 +155,7 @@ The plugin exposes the following runtime values that operator label templates ca
 | `${spire.trust_domain}`  | The trust domain extracted from the CSR's SPIFFE URI SAN. Omitted when the CSR has none.    |
 | `${spire.spire_role}`    | Always `intermediate-ca`.                                                                    |
 | `${spire.issued_by}`     | Always `horizon-spire-upstreamauthority-plugin`.                                             |
-| `${spire.plugin_version}`| Build-time `-ldflags -X main.version=...` string. Omitted when the binary has no version.    |
+| `${spire.plugin_version}`| Build-time `-ldflags -X main.version=...` string: the release version for a released binary, `dev` for a binary built without the flag. |
 
 Example:
 
@@ -175,7 +178,7 @@ When `metrics_addr` is set, the plugin exposes the following Prometheus series a
 | ------------------------------------------------- | --------- | ------------------ | ----------------------------------------------------------------------------- |
 | `horizon_spire_mint_total`                        | counter   | `outcome`          | MintX509CA invocations grouped by outcome (`success`, `csr_invalid`, `trust_domain_denied`, `enroll_build_failed`, `horizon_error`, `horizon_pending`, `horizon_denied`, `submit_outcome_unknown`, `horizon_response_unreadable`, `chain_fetch_failed`, `chain_decode_failed`, `chain_rejected`, `stream_send_failed`, `circuit_open`). `chain_rejected` means Horizon issued a certificate the plugin's checks refused; `circuit_open` means the plugin did not submit because an earlier mint failed after Horizon acted. See [troubleshooting](troubleshooting.md). |
 | `horizon_spire_mint_duration_seconds`             | histogram | -                  | MintX509CA duration, from SPIRE's request to the response sent back, excluding the time SPIRE then keeps the stream open. Buckets sized to typical Horizon latency. A mint is counted in `horizon_spire_mint_total` at the same moment. |
-| `horizon_spire_horizon_request_total`             | counter   | `path`, `status`   | Outbound HTTP requests issued to Horizon. `path` is the route template (`/api/v1/requests/submit`, `/api/v1/rfc5280/tc`, `/api/v1/rfc5280/tc/{pem}`), never the concrete path. `status` is bucketed (`2xx`/`3xx`/`4xx`/`5xx`/`error`/`oversize`). |
+| `horizon_spire_horizon_request_total`             | counter   | `path`, `status`   | Outbound HTTP requests issued to Horizon. `path` is the route template (`/api/v1/requests/submit`, `/api/v1/rfc5280/tc`, `/api/v1/rfc5280/tc/{pem}`), never the concrete path. `status` is bucketed (`2xx`/`3xx`/`4xx`/`5xx`/`other`/`error`/`oversize`), `other` being an HTTP status outside 200-599. |
 
 Bind `metrics_addr` to a loopback interface (`127.0.0.1:9090` or `[::1]:9090`) unless the host network is trusted: the metrics expose certificate issuance cadence and could fingerprint a deployment.
 
