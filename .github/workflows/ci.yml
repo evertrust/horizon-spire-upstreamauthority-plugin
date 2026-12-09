@@ -13,10 +13,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# A pull request from a fork runs on a GitHub-hosted runner, never on the
+# RunsOn fleet: code nobody has reviewed must not execute on Evertrust
+# infrastructure. Pushes and pull requests from branches of this repository
+# use the fleet. runs-on/action does nothing off the fleet.
 jobs:
   test:
     name: Test
-    runs-on: ${{ vars.RUNS_ON_LINUX_SMALL }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.RUNS_ON_LINUX_SMALL }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +47,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: ${{ vars.RUNS_ON_LINUX_SMALL }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.RUNS_ON_LINUX_SMALL }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +63,7 @@ jobs:
   # only the Nightly run would have noticed. Run it on every pull request.
   spire-host:
     name: SPIRE host
-    runs-on: ${{ vars.RUNS_ON_LINUX_SMALL }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.RUNS_ON_LINUX_SMALL }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
