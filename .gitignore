@@ -4,6 +4,7 @@ internal-docs/
 
 # Build artifacts
 /bin/
+/_build/
 /dist/
 *.test
 *.out

@@ -1,6 +1,13 @@
 version: 2
 project_name: horizon-spire-upstreamauthority-plugin
 
+# Collects _build/THIRD_PARTY_LICENSES for the archives below, and fails the
+# release on a disallowed licence or a NOTICE that no longer matches the linked
+# modules (scripts/third-party-licenses.sh).
+before:
+  hooks:
+    - mise run licenses-check
+
 builds:
   - id: horizon-spire-upstreamauthority-plugin
     main: ./cmd/horizon-spire-upstreamauthority-plugin
@@ -30,6 +37,8 @@ archives:
       - LICENSE
       - NOTICE
       - README.md
+      - src: _build/THIRD_PARTY_LICENSES/**/*
+        dst: THIRD_PARTY_LICENSES
 
 checksum:
   name_template: "checksums.txt"

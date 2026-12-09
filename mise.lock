@@ -24,6 +24,11 @@ version = "2.15.0"
 backend = "go:github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
 specifiers = ["2.15.0"]
 
+[[tools."go:github.com/google/go-licenses/v2"]]
+version = "2.0.1"
+backend = "go:github.com/google/go-licenses/v2"
+specifiers = ["2.0.1"]
+
 [[tools."go:github.com/securego/gosec/v2/cmd/gosec"]]
 version = "2.30.0"
 backend = "go:github.com/securego/gosec/v2/cmd/gosec"

@@ -30,6 +30,9 @@ go = "1.27.4"
 goreleaser = "2.19.0"
 # goreleaser calls syft to write the SPDX SBOM of each release archive.
 syft = "1.57.2"
+# Collects the licence and NOTICE files of every module linked into the
+# binary, for THIRD_PARTY_LICENSES in the release archives and for NOTICE.
+"go:github.com/google/go-licenses/v2" = "2.0.1"
 
 [settings]
 # mise.lock records, per platform, the exact version of every tool above and,
@@ -140,12 +143,28 @@ description = "gosec and govulncheck"
 depends = ["gosec", "govulncheck"]
 
 # ---------------------------------------------------------------------------
+# Third-party licences
+# ---------------------------------------------------------------------------
+
+# The release archives ship _build/THIRD_PARTY_LICENSES, and NOTICE reproduces
+# the NOTICE files of the linked modules. goreleaser runs licenses-check before
+# every build, and CI runs it in the Lint job, so a dependency change that
+# brings a new NOTICE or an unacceptable licence fails there first.
+[tasks.licenses]
+description = "Collect third-party licences into _build/THIRD_PARTY_LICENSES and rewrite NOTICE"
+run = "scripts/third-party-licenses.sh write"
+
+[tasks.licenses-check]
+description = "Collect third-party licences; fail on a disallowed licence or a stale NOTICE"
+run = "scripts/third-party-licenses.sh check"
+
+# ---------------------------------------------------------------------------
 # Gate, release, housekeeping
 # ---------------------------------------------------------------------------
 
 [tasks.check]
-description = "What CI gates on: tidy, vet, lint, unit tests, gosec, govulncheck"
-depends = ["tidy-check", "vet", "lint", "test", "scan"]
+description = "What CI gates on: tidy, vet, lint, licences, unit tests, gosec, govulncheck"
+depends = ["tidy-check", "vet", "lint", "licenses-check", "test", "scan"]
 
 [tasks.release]
 description = "Publish the release for the current tag with goreleaser (release.yml, needs GITHUB_TOKEN)"
@@ -153,4 +172,4 @@ run = "goreleaser release --clean"
 
 [tasks.clean]
 description = "Remove build, coverage and scan outputs"
-run = "rm -rf bin dist coverage.out coverage.html gosec.sarif"
+run = "rm -rf bin _build dist coverage.out coverage.html gosec.sarif"

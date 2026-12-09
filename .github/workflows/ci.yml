@@ -55,6 +55,7 @@ jobs:
         with:
           cache: true
       - run: mise run lint
+      - run: mise run licenses-check
 
   # The conformance test loads the plugin into SPIRE's own plugin host. It
   # lives in the test/spirehost module behind the spire_host build tag, so no
