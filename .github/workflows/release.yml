@@ -11,7 +11,7 @@ permissions:
 jobs:
   goreleaser:
     name: goreleaser
-    runs-on: runs-on=${{ github.run_id }}/runner=evertrust
+    runs-on: ${{ vars.RUNS_ON_LINUX_SMALL }}
     permissions:
       # Publish the GitHub release and its assets.
       contents: write
