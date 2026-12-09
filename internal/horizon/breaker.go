@@ -91,8 +91,11 @@ func (b *mintBreaker) reset() {
 }
 
 // chainFetchError marks a trust-chain fetch that failed after Horizon issued
-// the certificate.
-type chainFetchError struct{ err error }
+// the certificate. certID names that certificate, which stays in Horizon.
+type chainFetchError struct {
+	certID string
+	err    error
+}
 
 func (e *chainFetchError) Error() string { return "fetch trust chain: " + e.err.Error() }
 func (e *chainFetchError) Unwrap() error { return e.err }
@@ -103,6 +106,16 @@ type unreadableResponseError struct{ err error }
 
 func (e *unreadableResponseError) Error() string { return e.err.Error() }
 func (e *unreadableResponseError) Unwrap() error { return e.err }
+
+// issuedCertificateID returns the ID of the certificate Horizon issued before
+// the failed SubmitEnroll that err reports, or "" when none is known.
+func issuedCertificateID(err error) string {
+	var fetchErr *chainFetchError
+	if errors.As(err, &fetchErr) {
+		return fetchErr.certID
+	}
+	return ""
+}
 
 // submitFailureOutcome names the mint outcome of a failed SubmitEnroll. A
 // request that reached Horizon and got a 4xx answer was refused, so nothing

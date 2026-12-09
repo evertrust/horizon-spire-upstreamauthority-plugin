@@ -314,7 +314,7 @@ func (c *horizonAPIClient) SubmitEnroll(ctx context.Context, req EnrollRequest) 
 	if result.Status == "approved" || result.Status == "completed" {
 		chain, lenient, err := c.fetchChain(ctx, result.CertificatePEM)
 		if err != nil {
-			return nil, &chainFetchError{err: err}
+			return nil, &chainFetchError{certID: result.CertificateID, err: err}
 		}
 		result.ChainPEM = chain
 		result.Lenient = result.Lenient || lenient
