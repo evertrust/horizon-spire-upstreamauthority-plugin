@@ -29,9 +29,10 @@ import (
 )
 
 // The service account the test creates in Horizon, and the claims of the
-// token it signs for it. The token carries aud as an array, as a Kubernetes
-// projected service-account token does: Horizon then exposes it to claim
-// rules as aud.1, not aud.
+// token it signs for it. aud is a single string, as in a Kubernetes projected
+// token with one audience (go-jose's Audience writes one value as a string),
+// so the rule reads {{aud}}. A token whose aud is an array would need
+// {{aud.1}}: Horizon exposes array claims to rules by index only.
 const (
 	serviceAccountName = "spire-e2e"
 	serviceAccountKid  = "spire-e2e-1"
@@ -72,8 +73,13 @@ func TestE2EServiceAccountMint(t *testing.T) {
 	require.NoError(t, err)
 	createServiceAccount(ctx, t, hrz.HTTPURL, &key.PublicKey)
 
-	token := signServiceAccountToken(t, key, time.Now())
+	token := signServiceAccountToken(t, key, serviceAccountSub, time.Now())
 	waitForServiceAccount(ctx, t, hrz.HTTPURL, token)
+	// The claim rules are enforced: the same key with another subject is
+	// refused.
+	other := signServiceAccountToken(t, key, "system:serviceaccount:spire:other", time.Now())
+	status, body := serviceAccountSelf(ctx, t, hrz.HTTPURL, other)
+	require.NotEqual(t, http.StatusOK, status, "a token with another sub was accepted: %s", body)
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
 
@@ -167,7 +173,7 @@ func createServiceAccount(ctx context.Context, t *testing.T, endpoint string, pu
 		"validationRules": []string{
 			fmt.Sprintf("{{iss}} equals %q", serviceAccountIss),
 			fmt.Sprintf("{{sub}} equals %q", serviceAccountSub),
-			fmt.Sprintf("{{aud.1}} equals %q", serviceAccountAud),
+			fmt.Sprintf("{{aud}} equals %q", serviceAccountAud),
 		},
 		"permissions": []map[string]string{{"value": "lifecycle:webra:" + IntermediateCAProf + ":enroll"}},
 		"roles":       []string{},
@@ -195,15 +201,7 @@ func waitForServiceAccount(ctx context.Context, t *testing.T, endpoint, token st
 	var body []byte
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/v1/security/principals/self", nil)
-		require.NoError(t, err)
-		req.Header.Set("X-API-SVA", serviceAccountName)
-		req.Header.Set("X-API-TOKEN", token)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		status = resp.StatusCode
-		body, _ = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
+		status, body = serviceAccountSelf(ctx, t, endpoint, token)
 		if status == http.StatusOK {
 			return
 		}
@@ -212,17 +210,31 @@ func waitForServiceAccount(ctx context.Context, t *testing.T, endpoint, token st
 	t.Fatalf("service account token not accepted after 30s: last answer %d: %s", status, body)
 }
 
-// signServiceAccountToken signs an ES256 JWT for the service account,
-// valid for 15 minutes from now. aud is an array, as in a Kubernetes
-// projected token.
-func signServiceAccountToken(t *testing.T, key *ecdsa.PrivateKey, now time.Time) string {
+// serviceAccountSelf asks Horizon who the token authenticates as and returns
+// the status and body of the answer.
+func serviceAccountSelf(ctx context.Context, t *testing.T, endpoint, token string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/v1/security/principals/self", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-API-SVA", serviceAccountName)
+	req.Header.Set("X-API-TOKEN", token)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, body
+}
+
+// signServiceAccountToken signs an ES256 JWT for the service account with
+// subject sub, valid for 15 minutes from now.
+func signServiceAccountToken(t *testing.T, key *ecdsa.PrivateKey, sub string, now time.Time) string {
 	t.Helper()
 	header, err := json.Marshal(map[string]string{"alg": "ES256", "typ": "JWT", "kid": serviceAccountKid})
 	require.NoError(t, err)
 	claims, err := json.Marshal(map[string]any{
 		"iss": serviceAccountIss,
-		"sub": serviceAccountSub,
-		"aud": []string{serviceAccountAud},
+		"sub": sub,
+		"aud": serviceAccountAud,
 		"iat": now.Unix(),
 		"exp": now.Add(15 * time.Minute).Unix(),
 	})
