@@ -13,7 +13,7 @@ For suspected security issues, do **not** open a public issue; see [SECURITY.md]
 Requirements:
 
 - [mise](https://mise.jdx.dev), which installs the Go toolchain and the analysis tools pinned in `mise.toml`
-- Docker (for the optional end-to-end test suite), with pull access to the Horizon image: `harbor.infra.evertrust.io/library/horizon:<HRZ_VERSION>` by default (run `docker login` first), or the registry set in `REGISTRY_URL`. `HRZ_VERSION` defaults to `2.8.0`, the only version with fixtures under `test/e2e/fixtures`. To run a newer Horizon, set `HRZ_FIXTURES_VERSION=2.8` as well: Horizon starts from the 2.8 database dump and migrates it. CI runs the suite against Horizon `2.8.14` and `2.12.2` that way, with `E2E_REQUIRED=1`, which makes a missing `HORIZON_LICENSE` fail the suite instead of skipping it.
+- Docker (for the optional end-to-end test suite), with pull access to a registry that serves the Horizon image `horizon:<HRZ_VERSION>`. Set `REGISTRY_URL` to that registry and project, such as `registry.example.com/library`, and run `docker login` first if it needs credentials. `HRZ_VERSION` defaults to `2.8.0`, the only version with fixtures under `test/e2e/fixtures`. To run a newer Horizon, set `HRZ_FIXTURES_VERSION=2.8` as well: Horizon starts from the 2.8 database dump and migrates it. CI runs the suite against Horizon `2.8.14` and `2.12.2` that way, with `E2E_REQUIRED=1`, which makes a missing `HORIZON_LICENSE` fail the suite instead of skipping it.
 - `mongoimport` from MongoDB Database Tools (only required for the e2e suite)
 
 Get the source:
