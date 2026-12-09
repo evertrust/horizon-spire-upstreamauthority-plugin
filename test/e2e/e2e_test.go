@@ -149,6 +149,12 @@ func TestE2EReconfigure(t *testing.T) {
 // supplied profile name and configures it. extra is appended to the HCL.
 func configurePlugin(t *testing.T, endpoint, extra string) *horizon.Plugin {
 	t.Helper()
+	return configurePluginHCL(t, pluginHCL(endpoint, extra))
+}
+
+// configurePluginHCL builds a Plugin and configures it with hcl.
+func configurePluginHCL(t *testing.T, hcl string) *horizon.Plugin {
+	t.Helper()
 	p := horizon.New()
 	p.SetLogger(hclog.New(&hclog.LoggerOptions{
 		Name:   "horizon-plugin",
@@ -156,7 +162,7 @@ func configurePlugin(t *testing.T, endpoint, extra string) *horizon.Plugin {
 		Output: testWriter{t},
 	}))
 	_, err := p.Configure(context.Background(), &configv1.ConfigureRequest{
-		HclConfiguration: pluginHCL(endpoint, extra),
+		HclConfiguration: hcl,
 	})
 	require.NoError(t, err)
 	return p
