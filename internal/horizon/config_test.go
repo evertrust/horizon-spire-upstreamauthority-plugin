@@ -342,6 +342,32 @@ dn_template = "CN=spire\\"
 			fatalSub:    "unfinished backslash escape",
 		},
 		{
+			// docs/usage.md shows this line: HCL resolves its own escapes
+			// before the DN parser sees the value, so the DN escape "\," is
+			// written "\\," in server.conf.
+			name: "dn_template comma escape is written with a doubled backslash in HCL",
+			hcl: baseHCL + `
+dn_template = "CN=Acme\\, Inc.,O=Acme"
+`,
+			assertCfg: func(t *testing.T, cfg *Config) {
+				require.Equal(t, `CN=Acme\, Inc.,O=Acme`, cfg.DNTemplate)
+				elements, err := parseDNTemplate(cfg.DNTemplate)
+				require.NoError(t, err)
+				require.Equal(t, []SubjectElement{
+					{Element: "cn.1", Value: "Acme, Inc."},
+					{Element: "o.1", Value: "Acme"},
+				}, elements)
+			},
+		},
+		{
+			name: "dn_template comma escape with a single backslash is not valid HCL",
+			hcl: baseHCL + `
+dn_template = "CN=Acme\, Inc.,O=Acme"
+`,
+			expectFatal: true,
+			fatalSub:    "failed to decode plugin_data HCL block",
+		},
+		{
 			name: "upper-case standard dn_strategy combines with dn_template",
 			hcl: baseHCL + `
 dn_strategy = "URI"

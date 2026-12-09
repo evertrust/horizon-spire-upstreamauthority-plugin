@@ -38,7 +38,7 @@ Out of scope:
 
 ## Threat model
 
-The plugin runs as a SPIRE Server plugin process and inherits the SPIRE Server's principal and hardening. It exposes no inbound network surface other than the SPIRE plugin pipe. Outbound traffic is limited to the configured Horizon endpoint over HTTPS plus, optionally, a Prometheus scraper to the metrics listener.
+The plugin runs as a SPIRE Server plugin process and inherits the SPIRE Server's principal and hardening. Inbound, it exposes the SPIRE plugin pipe and, when `metrics_addr` is set, a Prometheus HTTP listener that a scraper connects to. Outbound, it connects only to the configured Horizon endpoint, or to the proxy in `proxy_url` when one is set, over HTTPS, or plain HTTP when `allow_insecure_endpoint` permits an `http://` endpoint.
 
 A STRIDE-light walkthrough of the trust boundaries:
 
