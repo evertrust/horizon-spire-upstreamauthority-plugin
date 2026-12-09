@@ -17,7 +17,20 @@ concurrency:
 
 jobs:
   e2e:
-    name: E2E (Horizon container)
+    # One job per end of the supported Horizon range: the latest patch of the
+    # oldest supported minor and the latest release. The job names carry the
+    # role, not the version, so the required checks in the ruleset survive a
+    # version bump. Both start from the 2.8 fixtures; Horizon migrates the
+    # database on start.
+    name: E2E (Horizon ${{ matrix.role }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: oldest
+            horizon: 2.8.14
+          - role: latest
+            horizon: 2.12.2
     # Three containers, one of them a JVM (Horizon), next to a -race test
     # binary: the 8 GB runner, for headroom over the default 4 GB.
     runs-on: ${{ vars.RUNS_ON_LINUX_MEDIUM }}
@@ -58,6 +71,9 @@ jobs:
 
       - name: Run E2E
         env:
-          HRZ_VERSION: 2.8.0
+          HRZ_VERSION: ${{ matrix.horizon }}
+          HRZ_FIXTURES_VERSION: "2.8"
           MONGO_VERSION: "7.0"
+          # A missing licence fails the run instead of skipping the suite.
+          E2E_REQUIRED: "1"
         run: mise run e2e
