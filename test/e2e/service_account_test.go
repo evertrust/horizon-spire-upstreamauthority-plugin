@@ -71,27 +71,27 @@ func TestE2EServiceAccountMint(t *testing.T) {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	createServiceAccount(ctx, t, hrz.HTTPURL, &key.PublicKey)
+	createServiceAccount(ctx, t, hrz, &key.PublicKey)
 
 	token := signServiceAccountToken(t, key, serviceAccountSub, time.Now())
-	waitForServiceAccount(ctx, t, hrz.HTTPURL, token)
+	waitForServiceAccount(ctx, t, hrz, token)
 	// The claim rules are enforced: the same key with another subject is
 	// refused.
 	other := signServiceAccountToken(t, key, "system:serviceaccount:spire:other", time.Now())
-	status, body := serviceAccountSelf(ctx, t, hrz.HTTPURL, other)
+	status, body := serviceAccountSelf(ctx, t, hrz, other)
 	require.NotEqual(t, http.StatusOK, status, "a token with another sub was accepted: %s", body)
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
 
 	plugin := configurePluginHCL(t, fmt.Sprintf(`
-endpoint                = %q
-allow_insecure_endpoint = true
-profile                 = %q
+endpoint       = %q
+ca_bundle_path = %q
+profile        = %q
 service_account_auth {
   name       = %q
   token_path = %q
 }
-`, hrz.HTTPURL, IntermediateCAProf, serviceAccountName, tokenPath))
+`, hrz.URL, hrz.CAPath, IntermediateCAProf, serviceAccountName, tokenPath))
 
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
@@ -149,7 +149,7 @@ func horizonAtLeast(version string, major, minor int) (bool, error) {
 // createServiceAccount creates the service account with the administrator's
 // local account. It uses net/http rather than horizon-go, so the test does
 // not depend on how horizon-go decodes the response.
-func createServiceAccount(ctx context.Context, t *testing.T, endpoint string, pub *ecdsa.PublicKey) {
+func createServiceAccount(ctx context.Context, t *testing.T, hrz *HorizonInstance, pub *ecdsa.PublicKey) {
 	t.Helper()
 	// Uncompressed point: 0x04, then X and Y, 32 bytes each on P-256.
 	point, err := pub.Bytes()
@@ -180,12 +180,12 @@ func createServiceAccount(ctx context.Context, t *testing.T, endpoint string, pu
 	})
 	require.NoError(t, err)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/api/v1/security/service-accounts", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hrz.URL+"/api/v1/security/service-accounts", bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-ID", AdminUsername)
 	req.Header.Set("X-API-KEY", AdminPassword)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hrz.Client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -195,13 +195,13 @@ func createServiceAccount(ctx context.Context, t *testing.T, endpoint string, pu
 // waitForServiceAccount polls Horizon with the token until it authenticates:
 // Horizon adds a new service account to its authentication cache
 // asynchronously.
-func waitForServiceAccount(ctx context.Context, t *testing.T, endpoint, token string) {
+func waitForServiceAccount(ctx context.Context, t *testing.T, hrz *HorizonInstance, token string) {
 	t.Helper()
 	var status int
 	var body []byte
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		status, body = serviceAccountSelf(ctx, t, endpoint, token)
+		status, body = serviceAccountSelf(ctx, t, hrz, token)
 		if status == http.StatusOK {
 			return
 		}
@@ -212,13 +212,13 @@ func waitForServiceAccount(ctx context.Context, t *testing.T, endpoint, token st
 
 // serviceAccountSelf asks Horizon who the token authenticates as and returns
 // the status and body of the answer.
-func serviceAccountSelf(ctx context.Context, t *testing.T, endpoint, token string) (int, []byte) {
+func serviceAccountSelf(ctx context.Context, t *testing.T, hrz *HorizonInstance, token string) (int, []byte) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/v1/security/principals/self", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hrz.URL+"/api/v1/security/principals/self", nil)
 	require.NoError(t, err)
 	req.Header.Set("X-API-SVA", serviceAccountName)
 	req.Header.Set("X-API-TOKEN", token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hrz.Client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)

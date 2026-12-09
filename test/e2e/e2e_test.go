@@ -76,7 +76,7 @@ func TestE2EMintHappyPath(t *testing.T) {
 		hrz.Down(bg)
 	})
 
-	plugin := configurePlugin(t, hrz.HTTPURL, "")
+	plugin := configurePlugin(t, hrz, "")
 
 	csr := newCSR(t, "example.org")
 	streamCtx, streamCancel := context.WithCancel(ctx)
@@ -104,6 +104,20 @@ func TestE2EMintHappyPath(t *testing.T) {
 	require.Len(t, resps, 1)
 	require.NotEmpty(t, resps[0].X509CaChain)
 	require.NotEmpty(t, resps[0].UpstreamX509Roots)
+
+	// Certificate verification is on: the same configuration without
+	// ca_bundle_path relies on the system roots, which do not hold the run's
+	// CA, so the mint fails at the TLS handshake.
+	untrusted := configurePluginHCL(t, fmt.Sprintf(`
+endpoint = %q
+profile  = %q
+password_auth {
+  api_id  = %q
+  api_key = %q
+}
+`, hrz.URL, IntermediateCAProf, AdminUsername, AdminPassword))
+	err = untrusted.MintX509CAAndSubscribe(&upstreamauthorityv1.MintX509CARequest{Csr: newCSR(t, "example.org")}, &fakeMintStream{ctx: ctx})
+	require.ErrorContains(t, err, "certificate signed by unknown authority")
 }
 
 func TestE2EReconfigure(t *testing.T) {
@@ -117,10 +131,10 @@ func TestE2EReconfigure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { hrz.Down(ctx) })
 
-	plugin := configurePlugin(t, hrz.HTTPURL, "")
+	plugin := configurePlugin(t, hrz, "")
 	// Reconfigure without restart and verify a subsequent mint still works.
 	_, err = plugin.Configure(ctx, &configv1.ConfigureRequest{
-		HclConfiguration: pluginHCL(hrz.HTTPURL, ""),
+		HclConfiguration: pluginHCL(hrz, ""),
 	})
 	require.NoError(t, err)
 
@@ -145,11 +159,11 @@ func TestE2EReconfigure(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
-// configurePlugin builds a Plugin pointed at the Horizon stub with the
-// supplied profile name and configures it. extra is appended to the HCL.
-func configurePlugin(t *testing.T, endpoint, extra string) *horizon.Plugin {
+// configurePlugin builds a Plugin pointed at hrz with the administrator's
+// local account and configures it. extra is appended to the HCL.
+func configurePlugin(t *testing.T, hrz *HorizonInstance, extra string) *horizon.Plugin {
 	t.Helper()
-	return configurePluginHCL(t, pluginHCL(endpoint, extra))
+	return configurePluginHCL(t, pluginHCL(hrz, extra))
 }
 
 // configurePluginHCL builds a Plugin and configures it with hcl.
@@ -177,17 +191,18 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func pluginHCL(endpoint, extra string) string {
+// pluginHCL points the plugin at hrz over HTTPS, trusting the run's CA.
+func pluginHCL(hrz *HorizonInstance, extra string) string {
 	return fmt.Sprintf(`
-endpoint                = %q
-allow_insecure_endpoint = true
-profile                 = %q
+endpoint       = %q
+ca_bundle_path = %q
+profile        = %q
 password_auth {
   api_id  = %q
   api_key = %q
 }
 %s
-`, endpoint, IntermediateCAProf, AdminUsername, AdminPassword, extra)
+`, hrz.URL, hrz.CAPath, IntermediateCAProf, AdminUsername, AdminPassword, extra)
 }
 
 func newCSR(t *testing.T, trustDomain string) []byte {
