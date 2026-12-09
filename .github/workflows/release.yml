@@ -21,6 +21,15 @@ jobs:
       attestations: write
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+      # GitHub signs build provenance for a private repository only on
+      # Enterprise Cloud, so on this plan the attestation step would fail.
+      # Stop before building rather than leave a draft that cannot be
+      # published.
+      - name: Require a public repository
+        if: github.event.repository.private
+        run: |
+          echo "::error::The repository is private: GitHub cannot attest its build provenance on this plan. Make it public, then push the tag again."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -37,3 +46,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+      # goreleaser leaves the release as a draft (.goreleaser.yml): publish
+      # it only now that every archive and SBOM has its attestation.
+      - name: Publish the release
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

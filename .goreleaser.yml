@@ -68,4 +68,8 @@ release:
     owner: evertrust
     name: horizon-spire-upstreamauthority-plugin
   prerelease: auto
-  draft: false
+  # release.yml publishes the draft once the build provenance attestation is
+  # signed, so no release is public without one. A rerun after a failed
+  # attestation replaces the earlier draft instead of adding another.
+  draft: true
+  replace_existing_draft: true
