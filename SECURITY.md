@@ -54,4 +54,20 @@ A STRIDE-light walkthrough of the trust boundaries:
 - Bind `metrics_addr` to `127.0.0.1` or `[::1]` unless an authenticated reverse proxy fronts it. The exposed metrics include certificate issuance cadence and Horizon error rates.
 - Rotate the SPIRE-side Horizon credentials whenever a SPIRE Server is decommissioned or replaced. The plugin keeps no state beyond its configuration.
 - Where the platform can issue it, prefer `service_account_auth` with a short-lived token the platform rotates, such as a Kubernetes projected service-account token with a Horizon-specific audience: SPIRE Server then holds no long-lived Horizon credential. Pin the Horizon service account's claim rules to the SPIRE Server's identity (`sub`) and to that audience (`aud`).
-- The plugin never revokes certificates, so its Horizon identity only needs permission to enroll on the SPIRE profile. To retire a compromised SPIRE intermediate, run `spire-server upstreamauthority taint` and then `spire-server upstreamauthority revoke`, then revoke the certificate in Horizon. Revoking it in Horizon first breaks every SVID SPIRE is still signing with it.
+- The plugin never revokes certificates, so its Horizon identity only needs permission to enroll on the SPIRE profile. When an intermediate's key leaks, follow [Compromised SPIRE intermediate](#compromised-spire-intermediate).
+- Keep the validity of the Horizon profile that issues SPIRE intermediates short. The plugin does not pass SPIRE's `ca_ttl` to Horizon: the profile alone sets an intermediate's lifetime, and that lifetime bounds how long a leaked intermediate key stays usable.
+
+### Compromised SPIRE intermediate
+
+Whoever holds the private key of a SPIRE intermediate can sign X.509-SVIDs for any SPIFFE ID in the trust domain, and workloads accept them because they chain to the Horizon root in the trust bundle. SPIRE Server can stop signing with that intermediate, but while an UpstreamAuthority is configured it cannot withdraw trust in it. Run these steps against SPIRE Server `>= 1.11.0`:
+
+1. Rotate to a new intermediate:
+
+   ```sh
+   spire-server localauthority x509 prepare
+   spire-server localauthority x509 activate -authorityID <authority ID printed by prepare>
+   ```
+
+   `prepare` mints the new intermediate through the plugin, so Horizon must be reachable and the mint breaker closed. Once activated, SPIRE signs every new SVID with the new intermediate, and `spire-server localauthority x509 show` lists the compromised one as the old authority.
+2. Revoke the compromised intermediate in Horizon. A SPIRE authority ID is the intermediate's Subject Key Identifier in lowercase hex. To find its Horizon certificate ID, look for SPIRE's `X509 CA prepared` log line with that `local_authority_id`: the plugin's `Horizon issued SPIRE intermediate` line just before it carries the `cert_id`. Revocation records the compromise in Horizon, but it does not protect workloads: SPIRE does not distribute revocation information and go-spiffe does not check it.
+3. Treat SVIDs signed with the leaked key as accepted until the compromised intermediate expires. With an UpstreamAuthority, SPIRE refuses `spire-server localauthority x509 taint` and `revoke` (`local authority can't be tainted if there is an upstream authority`), and refuses `spire-server upstreamauthority taint` for the Horizon CA that also signs the new intermediate. Short of that expiry, only replacing the trust domain's root ends the trust.
