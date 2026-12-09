@@ -228,3 +228,16 @@ func TestFixturesVersion(t *testing.T) {
 	t.Setenv("HRZ_FIXTURES_VERSION", "2.8")
 	require.Equal(t, "2.8", fixturesVersion("2.12.2"))
 }
+
+// The Horizon image comes from the registry named in REGISTRY_URL; there is
+// no default, so the repository names no internal registry.
+func TestHorizonImage(t *testing.T) {
+	t.Setenv("REGISTRY_URL", "")
+	_, err := horizonImage("2.12.2")
+	require.ErrorContains(t, err, "REGISTRY_URL")
+
+	t.Setenv("REGISTRY_URL", "registry.example.com/library/")
+	image, err := horizonImage("2.12.2")
+	require.NoError(t, err)
+	require.Equal(t, "registry.example.com/library/horizon:2.12.2", image)
+}

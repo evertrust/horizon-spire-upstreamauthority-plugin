@@ -84,6 +84,10 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 
 	hrzVersion := envOrDefault("HRZ_VERSION", "2.8.0")
 	fixtures := fixturesVersion(hrzVersion)
+	image, err := horizonImage(hrzVersion)
+	if err != nil {
+		return nil, err
+	}
 	mongoVersion := envOrDefault("MONGO_VERSION", "7.0")
 
 	netResource, err := network.New(ctx)
@@ -111,7 +115,7 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		cleanupNet()
 		return nil, fmt.Errorf("horizon: load .env: %w", err)
 	}
-	horizon, err := startHorizon(ctx, hrzName, hrzVersion, license, mongoInternalCS(ctx, mongo), netResource.Name, extraEnv)
+	horizon, err := startHorizon(ctx, hrzName, image, license, mongoInternalCS(ctx, mongo), netResource.Name, extraEnv)
 	if err != nil {
 		dumpHorizonLogs(ctx, t, horizon)
 		_ = mongo.Terminate(ctx)
@@ -255,7 +259,7 @@ func loadDBDump(ctx context.Context, t *testing.T, version, externalCS string) e
 	return g.Wait()
 }
 
-func startHorizon(ctx context.Context, name, version, license, mongoCS, networkName string, extraEnv map[string]string) (testcontainers.Container, error) {
+func startHorizon(ctx context.Context, name, image, license, mongoCS, networkName string, extraEnv map[string]string) (testcontainers.Container, error) {
 	env := map[string]string{
 		// LICENSE is the Horizon container env key for the license value.
 		// Do not log the `license` variable; GitHub Actions redacts the
@@ -271,13 +275,9 @@ func startHorizon(ctx context.Context, name, version, license, mongoCS, networkN
 	for k, v := range extraEnv {
 		env[k] = v
 	}
-	registry := os.Getenv("REGISTRY_URL")
-	if registry == "" {
-		registry = "harbor.infra.evertrust.io/library"
-	}
 	req := testcontainers.ContainerRequest{
 		Name:       name,
-		Image:      registry + "/horizon:" + version,
+		Image:      image,
 		WaitingFor: wait.ForLog("GRADING-START").WithStartupTimeout(3 * time.Minute),
 		Networks:   []string{networkName},
 		Env:        env,
@@ -406,4 +406,15 @@ func dumpHorizonLogs(ctx context.Context, t *testing.T, c testcontainers.Contain
 // version's database dump and migrate it.
 func fixturesVersion(hrzVersion string) string {
 	return envOrDefault("HRZ_FIXTURES_VERSION", hrzVersion)
+}
+
+// horizonImage names the Horizon image for version in the registry set in
+// REGISTRY_URL. There is no default registry: the Horizon image is not
+// public, so whoever runs the suite says where to pull it from.
+func horizonImage(version string) (string, error) {
+	registry := strings.TrimSuffix(os.Getenv("REGISTRY_URL"), "/")
+	if registry == "" {
+		return "", errors.New("REGISTRY_URL is unset: set it to the registry and project that serve the horizon image, for example registry.example.com/library")
+	}
+	return registry + "/horizon:" + version, nil
 }
