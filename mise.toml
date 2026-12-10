@@ -167,7 +167,7 @@ description = "What CI gates on: tidy, vet, lint, licences, unit tests, gosec, g
 depends = ["tidy-check", "vet", "lint", "licenses-check", "test", "scan"]
 
 [tasks.release]
-description = "Publish the release for the current tag with goreleaser (release.yml, needs GITHUB_TOKEN)"
+description = "Build the archives, SBOMs and checksums.txt of the current tag into dist/ (release-please.yml uploads them)"
 run = "goreleaser release --clean"
 
 [tasks.clean]

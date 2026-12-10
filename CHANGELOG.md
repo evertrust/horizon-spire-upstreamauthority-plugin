@@ -1,14 +1,10 @@
 # Changelog
 
-All notable changes to this project are documented in this file.
+[release-please](https://github.com/googleapis/release-please) writes one entry per release, from the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) merged into `main` since the previous one. The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 1.0.0 overview
 
-## [Unreleased]
-
-First release. This section becomes `1.0.0` when the version is tagged.
-
-### Added
+What the first release contains, written by hand. release-please adds its own entry for `1.0.0`, and for every later release, above this section.
 
 - SPIRE Server `UpstreamAuthority` plugin implementing `MintX509CAAndSubscribe` end to end against Evertrust Horizon's WebRA enrollment workflow. X.509 only: SPIRE's JWT and WIT signing keys are not published upstream, and SPIRE keeps them in its own trust bundle.
 - Authentication: `password_auth`, `cert_auth` or `service_account_auth` for issuance. `service_account_auth` (Horizon `>= 2.10.0`) authenticates as a Horizon JWKS service account with a JWT read from a file on every request, so a token rotated in place, such as a Kubernetes projected service-account token, is used without a restart.
@@ -28,5 +24,3 @@ First release. This section becomes `1.0.0` when the version is tagged.
 - Horizon calls go through the `horizon-go/v2` generated client, with typed request bodies and typed responses. A response the `horizon-go` model rejects (a missing field the model requires, a status value it does not know) is read for the few fields the plugin needs and logged as a warning instead of failing the mint, because Horizon has already issued by then.
 - Release archives for Linux `amd64` and `arm64`, each with an SPDX SBOM, listed in `checksums.txt` and covered by a GitHub build provenance attestation. Each archive carries `THIRD_PARTY_LICENSES`, the licence of every linked module (the Go standard library included) and the source of the MPL-2.0 ones, and `NOTICE` reproduces the NOTICE files the linked modules ship. CI fails when a dependency change leaves `NOTICE` stale or brings a licence that cannot ship in the binary.
 - Test infrastructure: race-clean unit tests, Go fuzz targets for the parsers, testcontainers-go end-to-end harness against a real Horizon `2.8` instance with vendored fixtures, SPIRE plugin-host conformance smoke test isolated in a sub-module.
-
-[Unreleased]: https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/compare/main...HEAD
