@@ -38,8 +38,10 @@ Useful tasks (`mise tasks` lists them all):
 | `mise run fuzz`       | Run fuzz targets for FUZZTIME (default 30s)                           |
 | `mise run spire-host` | Run the SPIRE plugin-host conformance smoke test                      |
 | `mise run scan`       | Run `gosec` and `govulncheck`                                         |
+| `mise run licenses`   | Rewrite `NOTICE` and collect third-party licences into `_build/`; run it after a dependency change and commit `NOTICE` |
+| `mise run licenses-check` | Fail on a licence not accepted in the binary or on a stale `NOTICE` |
 | `mise run e2e`        | Run end-to-end tests (Docker, `mongoimport`, a Horizon licence in `HORIZON_LICENSE`) |
-| `mise run check`      | The CI gate except the SPIRE host test: `tidy-check`, `vet`, `lint`, `test`, `scan` |
+| `mise run check`      | The CI gate except the SPIRE host test: `tidy-check`, `vet`, `lint`, `licenses-check`, `test`, `scan` |
 
 ## Pull request workflow
 

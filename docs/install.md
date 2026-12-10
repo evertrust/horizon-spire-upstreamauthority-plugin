@@ -37,6 +37,8 @@ Release archives are built for Linux, `amd64` and `arm64`. On macOS, build from 
 
    The release also ships an SPDX SBOM per archive (`<archive>.sbom.json`).
 
+   Besides the binary, each archive holds `LICENSE`, `NOTICE`, `README.md` and `THIRD_PARTY_LICENSES`, the licences of the modules linked into the binary.
+
 4. Extract the archive:
 
    ```bash

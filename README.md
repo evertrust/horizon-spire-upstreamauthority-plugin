@@ -154,8 +154,8 @@ mise install
 mise run check
 ```
 
-`mise run check` runs what CI checks on every pull request: `go mod tidy -diff` in both modules, `go vet`, `golangci-lint`, race tests, `gosec`, and `govulncheck`. CI also runs the SPIRE plugin-host conformance test, which is `mise run spire-host` locally. `mise run build` produces the plugin binary in `bin/`.
+`mise run check` runs what CI checks on every pull request: `go mod tidy -diff` in both modules, `go vet`, `golangci-lint`, race tests, `gosec`, `govulncheck`, and the third-party licence check. CI also runs the SPIRE plugin-host conformance test, which is `mise run spire-host` locally. `mise run build` produces the plugin binary in `bin/`.
 
 ## License
 
-Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Release archives also carry `THIRD_PARTY_LICENSES`: the licence of every module linked into the binary, including the Go standard library, and the source of the modules under the Mozilla Public License 2.0.
