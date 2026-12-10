@@ -81,8 +81,9 @@ A `fix` gives a patch release, a `feat` a minor one, and a `!` after the type or
 [release-please](https://github.com/googleapis/release-please) cuts the releases, in `.github/workflows/release-please.yml`:
 
 1. Every push to `main` updates the release pull request, `chore(main): release <version>`. It holds the next version and its `CHANGELOG.md` entry.
-2. Merging that pull request tags `v<version>` and publishes the GitHub release with its notes.
-3. The same workflow run builds the archives with goreleaser, attests their build provenance, then uploads them to the release. If that job fails, choose "Re-run failed jobs". "Re-run all jobs" finds no release left to cut and skips the build.
+2. GitHub Actions opens that pull request, so its checks do not start on their own. Before merging it, a maintainer chooses "Approve workflows to run" on the pull request. The workflow starts E2E on the release branch itself; if the two E2E checks do not appear, run the E2E workflow by hand on that branch.
+3. Merging that pull request tags `v<version>` and publishes the GitHub release with its notes.
+4. The same workflow run builds the archives with goreleaser, attests their build provenance, then uploads them to the release. If that job fails, choose "Re-run failed jobs". "Re-run all jobs" finds no release left to cut and skips the build.
 
 The release pull request opens once `main` holds a `feat`, `fix`, `perf` or `revert` commit, or a breaking change. Dependabot updates are `chore(deps)` commits and do not open it. To release them, or to choose the version yourself, end the squash commit message of a pull request with a `Release-As: 1.2.3` footer.
 
