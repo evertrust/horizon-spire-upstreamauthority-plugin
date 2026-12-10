@@ -21,34 +21,44 @@ jobs:
     name: release-please
     runs-on: ${{ vars.RUNS_ON_LINUX_SMALL }}
     permissions:
-      # Authenticate to Vault with the job's OIDC token.
-      id-token: write
+      # Push the release branch, create the tag, publish the GitHub release.
+      contents: write
+      # Open, update, label and comment on the release pull request.
+      pull-requests: write
+      issues: write
+      # Start E2E on the release branch (last step).
+      actions: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      # GITHUB_TOKEN cannot do this job here: Actions may not open pull
-      # requests in this repository, a pull request it opens starts no
-      # workflow, so the required checks would never run on the release pull
-      # request, and the "release tags" ruleset reserves v* tags.
-      - name: Fetch the release token via Vault
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ vars.VAULT_ADDR }}
-          method: ${{ vars.VAULT_AUTH_METHOD }}
-          path: ${{ vars.VAULT_AUTH_PATH }}
-          secrets: |
-            ci/data/repositories/evertrust/horizon-spire-upstreamauthority-plugin/github release_token | GITHUB_RELEASE_TOKEN ;
+      # Runs with GITHUB_TOKEN, the action's default. Two repository settings
+      # make that possible: "Allow GitHub Actions to create and approve pull
+      # requests", and a "release tags" ruleset that does not restrict the
+      # creation of v* tags.
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
         with:
-          token: ${{ env.GITHUB_RELEASE_TOKEN }}
           release-type: go
           # GitHub signs build provenance for a private repository only on
           # Enterprise Cloud, so on this plan a release cut while private
           # could never get its archives. Keep the pull request up to date,
           # and tag nothing until the repository is public.
           skip-github-release: ${{ github.event.repository.private }}
+      # What GITHUB_TOKEN does starts no workflow, with two exceptions. The
+      # pull_request runs of the release pull request are created, but wait
+      # for a maintainer to approve them. E2E runs on push only, and a push
+      # made with GITHUB_TOKEN starts nothing, so it is started here: a
+      # workflow_dispatch always runs, and the two E2E checks are required on
+      # the release pull request. A failure here must not fail the job: in the
+      # run that cuts a release, the build below would be skipped.
+      - name: Start E2E on the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        continue-on-error: true
+        run: gh workflow run e2e.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
 
   # A job of its own, so that "Re-run failed jobs" builds again with the
   # outputs of the release-please job above. Running release-please a second
