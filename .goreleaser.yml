@@ -52,33 +52,11 @@ sboms:
 snapshot:
   version_template: "{{ .Tag }}-next"
 
+# goreleaser only builds into dist/. release-please owns the GitHub release,
+# its notes and CHANGELOG.md, and release-please.yml uploads the archives once
+# their build provenance attestation is signed, so none is public without one.
 changelog:
-  sort: asc
-  use: github
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
-      - "Merge pull request"
-      - "Merge branch"
-  groups:
-    - title: Features
-      regexp: "^feat"
-      order: 0
-    - title: Bug fixes
-      regexp: "^fix"
-      order: 1
-    - title: Other changes
-      order: 99
+  disable: true
 
 release:
-  github:
-    owner: evertrust
-    name: horizon-spire-upstreamauthority-plugin
-  prerelease: auto
-  # release.yml publishes the draft once the build provenance attestation is
-  # signed, so no release is public without one. A rerun after a failed
-  # attestation replaces the earlier draft instead of adding another.
-  draft: true
-  replace_existing_draft: true
+  disable: true

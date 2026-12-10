@@ -65,7 +65,7 @@ Useful tasks (`mise tasks` lists them all):
 
 ## Commit messages
 
-Follow Conventional Commits where reasonable:
+Pull requests are squash-merged, so the pull request title becomes the commit on `main`. Write it as a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/): the release tooling reads it to choose the next version and to write the changelog.
 
 ```
 feat: add proxy_url support to Configure
@@ -73,6 +73,18 @@ fix: reject inline PEM in cert_auth block
 docs: clarify dn_strategy fallback ordering
 test: cover trust-domain whitelist edge cases
 ```
+
+A `fix` gives a patch release, a `feat` a minor one, and a `!` after the type or a `BREAKING CHANGE:` footer a major one. `docs`, `test`, `ci`, `build`, `refactor` and `chore` commits stay out of the changelog.
+
+## Releases
+
+[release-please](https://github.com/googleapis/release-please) cuts the releases, in `.github/workflows/release-please.yml`:
+
+1. Every push to `main` updates the release pull request, `chore(main): release <version>`. It holds the next version and its `CHANGELOG.md` entry.
+2. Merging that pull request tags `v<version>` and publishes the GitHub release with its notes.
+3. The same workflow run builds the archives with goreleaser, attests their build provenance, then uploads them to the release. If that job fails, choose "Re-run failed jobs". "Re-run all jobs" finds no release left to cut and skips the build.
+
+The release pull request opens once `main` holds a `feat`, `fix`, `perf` or `revert` commit, or a breaking change. Dependabot updates are `chore(deps)` commits and do not open it. To release them, or to choose the version yourself, end the squash commit message of a pull request with a `Release-As: 1.2.3` footer.
 
 ## License
 
