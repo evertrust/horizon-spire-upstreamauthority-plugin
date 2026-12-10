@@ -28,9 +28,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,12 +62,17 @@ type HorizonInstance struct {
 	Mongo   testcontainers.Container
 	Horizon testcontainers.Container
 	Nginx   testcontainers.Container
-	HTTPURL string
-	netRm   func(context.Context) error
+	// URL is Nginx's HTTPS endpoint. Its certificate is signed by a CA made
+	// for this run: CAPath holds that CA, for the plugin's ca_bundle_path,
+	// and Client trusts it, for the calls tests make to Horizon themselves.
+	URL    string
+	CAPath string
+	Client *http.Client
+	netRm  func(context.Context) error
 }
 
 // Up brings up the three containers, loads the Horizon database dump, and
-// returns a HorizonInstance pointing at the Nginx HTTP endpoint. The caller
+// returns a HorizonInstance pointing at the Nginx HTTPS endpoint. The caller
 // is responsible for invoking Down on test cleanup.
 //
 // The function returns errSkip when HORIZON_LICENSE is unset, signalling to
@@ -89,6 +97,15 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		return nil, err
 	}
 	mongoVersion := envOrDefault("MONGO_VERSION", "7.0")
+
+	hosts, err := nginxHosts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("nginx: %w", err)
+	}
+	serverTLS, err := newServerTLS(t.TempDir(), hosts)
+	if err != nil {
+		return nil, fmt.Errorf("nginx: TLS: %w", err)
+	}
 
 	netResource, err := network.New(ctx)
 	if err != nil {
@@ -123,7 +140,7 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		return nil, fmt.Errorf("horizon: %w", err)
 	}
 
-	nginx, httpURL, err := startNginx(ctx, hrzName, netResource.Name)
+	nginx, httpsURL, err := startNginx(ctx, hrzName, netResource.Name, serverTLS)
 	if err != nil {
 		_ = horizon.Terminate(ctx)
 		_ = mongo.Terminate(ctx)
@@ -135,7 +152,9 @@ func Up(ctx context.Context, t *testing.T) (*HorizonInstance, error) {
 		Mongo:   mongo,
 		Horizon: horizon,
 		Nginx:   nginx,
-		HTTPURL: httpURL,
+		URL:     httpsURL,
+		CAPath:  serverTLS.CAPath,
+		Client:  serverTLS.client(),
 		netRm:   netResource.Remove,
 	}, nil
 }
@@ -322,11 +341,31 @@ func loadHorizonEnvFile(version string) (map[string]string, error) {
 	return out, nil
 }
 
-func startNginx(ctx context.Context, horizonName, networkName string) (testcontainers.Container, string, error) {
+// nginxHosts lists the names the nginx certificate must carry: the loopback
+// names, and the Docker host the mapped port is reached on when it is
+// another, such as a remote daemon named by DOCKER_HOST.
+func nginxHosts(ctx context.Context) ([]string, error) {
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = provider.Close() }()
+	daemon, err := provider.DaemonHost(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(hosts, daemon) {
+		hosts = append(hosts, daemon)
+	}
+	return hosts, nil
+}
+
+func startNginx(ctx context.Context, horizonName, networkName string, s *serverTLS) (testcontainers.Container, string, error) {
 	req := testcontainers.ContainerRequest{
 		Image:        "nginx:1",
-		ExposedPorts: []string{"80/tcp"},
-		WaitingFor:   wait.ForListeningPort("80/tcp").WithStartupTimeout(30 * time.Second),
+		ExposedPorts: []string{"443/tcp"},
+		WaitingFor:   wait.ForListeningPort("443/tcp").WithStartupTimeout(30 * time.Second),
 		Networks:     []string{networkName},
 		Env: map[string]string{
 			"HORIZON_HOST":              horizonName,
@@ -340,12 +379,12 @@ func startNginx(ctx context.Context, horizonName, networkName string) (testconta
 				FileMode:          0o644,
 			},
 			{
-				HostFilePath:      filepath.Join("etc", "ssl", "chain.pem"),
+				HostFilePath:      s.ChainPath,
 				ContainerFilePath: "/var/ssl/chain.pem",
 				FileMode:          0o644,
 			},
 			{
-				HostFilePath:      filepath.Join("etc", "ssl", "key.pem"),
+				HostFilePath:      s.KeyPath,
 				ContainerFilePath: "/var/ssl/key.pem",
 				FileMode:          0o600,
 			},
@@ -363,12 +402,12 @@ func startNginx(ctx context.Context, horizonName, networkName string) (testconta
 		_ = c.Terminate(ctx)
 		return nil, "", err
 	}
-	port, err := c.MappedPort(ctx, "80/tcp")
+	port, err := c.MappedPort(ctx, "443/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, "", err
 	}
-	return c, fmt.Sprintf("http://%s:%s", host, port.Port()), nil
+	return c, "https://" + net.JoinHostPort(host, port.Port()), nil
 }
 
 // IsSkip reports whether err signals missing e2e prerequisites.
