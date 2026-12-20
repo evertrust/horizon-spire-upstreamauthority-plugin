@@ -12,11 +12,12 @@
 
 [tools]
 # The toolchain builds, tests and releases use. go.mod's directive is the
-# minimum the code needs; this pin is the patch release that ships. 1.27.4
-# carries the net/http fix for GO-2026-6859, which govulncheck reports as
-# reachable from internal/horizon on 1.27.3 (1.27.3 itself fixed GO-2026-6809 in
-# crypto/x509).
-go = "1.27.4"
+# minimum the code needs; this pin is the patch release that ships. 1.27.5
+# fixes six standard library advisories govulncheck reports as reachable on
+# 1.27.4: GO-2026-7037, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (net/http),
+# GO-2026-7039 (mime/multipart), GO-2026-7038 (encoding/json). Earlier pins
+# fixed GO-2026-6859 (1.27.4, net/http) and GO-2026-6809 (1.27.3, crypto/x509).
+go = "1.27.5"
 # golangci-lint and gosec type-check the code with their own copy of
 # golang.org/x/tools, and an x/tools older than the toolchain cannot read its
 # export data ("export data version 5 is greater than maximum supported
