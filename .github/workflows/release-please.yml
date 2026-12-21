@@ -36,7 +36,7 @@ jobs:
       # make that possible: "Allow GitHub Actions to create and approve pull
       # requests", and a "release tags" ruleset that does not restrict the
       # creation of v* tags.
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         id: release
         with:
           release-type: go
@@ -83,7 +83,7 @@ jobs:
           fetch-depth: 0
       # Release binaries are built with the toolchain mise.toml pins, by the
       # goreleaser version it pins.
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: true
       # Builds into dist/ and publishes nothing (.goreleaser.yml).
