@@ -1,6 +1,6 @@
 module github.com/evertrust/horizon-spire-upstreamauthority-plugin/test/spirehost
 
-go 1.27.3
+go 1.27.4
 
 // SPIRE main repo carries internal-ish test helpers (plugintest, spiretest,
 // catalog) that the conformance smoke test imports. Hosting them in this
@@ -8,8 +8,8 @@ go 1.27.3
 // tree.
 require (
 	github.com/evertrust/horizon-spire-upstreamauthority-plugin v0.0.0
-	github.com/spiffe/spire v1.16.0
-	github.com/spiffe/spire-plugin-sdk v1.16.0
+	github.com/spiffe/spire v1.16.1
+	github.com/spiffe/spire-plugin-sdk v1.16.1
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -43,18 +43,18 @@ require (
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
-	github.com/spiffe/go-spiffe/v2 v2.10.0 // indirect
-	github.com/spiffe/spire-api-sdk v1.16.0 // indirect
+	github.com/spiffe/go-spiffe/v2 v2.11.0 // indirect
+	github.com/spiffe/spire-api-sdk v1.16.1 // indirect
 	github.com/twmb/murmur3 v1.2.2 // indirect
 	github.com/uber-go/tally/v4 v4.1.17 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261026165753-2ffab32bce7e // indirect
-	google.golang.org/grpc v1.85.1 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
+	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/validator.v2 v2.0.1 // indirect
 )
