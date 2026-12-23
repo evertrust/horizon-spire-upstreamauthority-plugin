@@ -2,6 +2,42 @@
 
 [release-please](https://github.com/googleapis/release-please) writes one entry per release, from the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) merged into `main` since the previous one. The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.0.0 (2026-12-23)
+
+
+### Features
+
+* authenticate to Horizon with a JWKS service account ([#33](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/33)) ([bf17d06](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/bf17d06d64d0eeb92e2c0c8bc59142a0dccd61e3))
+* bootstrap repository and Configure RPC (HOR-1348) ([cd93d37](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/cd93d37a0dc66124ece0b58e70537dc20c749491))
+* e2e and hardening (HOR-1351) ([5de036d](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/5de036da7a7fd77acfa6086538265ec7f4821c41))
+* label templates, multipart trust chain, e2e wiring (HOR-1354/1355/1356) ([2e9f9e4](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/2e9f9e4a5346b459940956d8ac38ee6705f3fa04))
+* mint flow + trust hardening (HOR-1349) ([ed36666](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/ed366665573a176be31c5745fd9c92140b7537eb))
+* resilience and observability (HOR-1350) ([f17b21f](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/f17b21f2e220934aec3d1fbea2b9c17eb32f322f))
+* surface Horizon JSON error envelope in HTTP status errors ([#15](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/15)) ([f09d8bb](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/f09d8bb98306feab31cc8d152c31fe08acbf2df9))
+
+
+### Bug Fixes
+
+* **ci:** gate E2E on license secret via job output ([a42c05d](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/a42c05ded553f06d4cc6f900c6354f9b745c4b40))
+* **ci:** tolerate fuzz deadline race, bump dependencies ([ffe7459](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/ffe7459a25d8aad3a8f42dda33dc066480b0e702))
+* **ci:** tolerate Go fuzz -fuzztime deadline race in nightly ([7e7120a](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/7e7120ae0217351e9f80690c823a6f9e66c724cd))
+* count and time a mint when it completes, not at stream close ([#54](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/54)) ([0f51fc5](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/0f51fc5a857c05cf29a614cbb8932e8e158e421b))
+* drop duplicate "submit enroll:" prefix in SPIRE error chain ([#17](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/17)) ([bdd0658](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/bdd06582c28c04295672326c9d637903ccf3b7b1))
+* drop duplicate prefixes in error wrap chains ([#18](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/18)) ([0fe71b2](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/0fe71b237abfa69336cfa23e90aabf03bdf6be59))
+* **fuzz:** count runes, not bytes, in FuzzSplitDNFields invariant ([#12](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/12)) ([f279bd8](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/f279bd8e85ccf350032dbe5d2a62d1269f587267))
+* keep the proxy password out of errors, name routes not URLs ([#56](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/56)) ([92c06b6](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/92c06b652a6e8840245396bc3dbab776d95585a0))
+* let an https proxy verify against its own host name ([#52](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/52)) ([5be4840](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/5be4840edf0612c30cf3cb5ab6f4fbb61f454e8d))
+* make Configure atomic and release a failed reconfigure's listener ([#55](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/55)) ([e79d076](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/e79d076ce3ebdb82d3dcadabbd70aa9f1a3b61c2))
+* move the metrics listener when metrics_addr keeps its port ([#63](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/63)) ([dc4859a](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/dc4859acd9f88d100a8168b5549a4dcd24153e2e))
+* name the issued certificate when its trust chain fetch fails ([#67](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/67)) ([b6aa052](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/b6aa0523928f52e6a22d0d37993fa133889b259c))
+* never resend an enrollment that reached Horizon ([#31](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/31)) ([f4721c5](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/f4721c5b91176509f8ea2832f0b8c872cf06d06a))
+* refuse unknown, repeated or misshapen plugin_data settings ([#51](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/51)) ([7f088ef](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/7f088ef15c59975c6c881ec13b7ba9ff59392ea5))
+* remove revoke-on-rotate, which revoked the active SPIRE CA ([#30](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/30)) ([10fca7f](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/10fca7f97f083f9a5382fd352911d36d1e2f3972))
+* sanitize Horizon error envelope fields before logging ([#16](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/16)) ([24750b2](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/24750b20fb5473b853f7be47a03c71fc53e26425))
+* stop retrying TLS failures that no retry can fix ([#47](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/47)) ([45b6106](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/45b610627801cd8ea5474e1ecc69b3aafed8c59c))
+* stop submitting to Horizon after a mint fails once Horizon acted ([#50](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/50)) ([8c3753e](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/8c3753e69f38a473dff2b7889a4893214c87bc6f))
+* verify what Horizon returns and harden the client ([#37](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/issues/37)) ([e515144](https://github.com/evertrust/horizon-spire-upstreamauthority-plugin/commit/e515144067f597a859a05321835abca4d98424dc))
+
 ## 1.0.0 overview
 
 What the first release contains, written by hand. release-please adds its own entry for `1.0.0`, and for every later release, above this section.
