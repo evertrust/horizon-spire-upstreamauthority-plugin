@@ -58,7 +58,9 @@ jobs:
         run: gh workflow run e2e.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          # env is evaluated before if, and pr is unset when no pull request
+          # was created or updated: without '{}' that fails the job.
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
 
   # A job of its own, so that "Re-run failed jobs" builds again with the
   # outputs of the release-please job above. Running release-please a second
